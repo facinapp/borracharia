@@ -1,4 +1,4 @@
-/** Configurações da borracharia — horários, antecedência, lembretes, sinal e assinatura. */
+/** Configurações da borracharia — horários, antecedência, lembretes, sinal. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api.ts";
 
@@ -19,10 +19,6 @@ interface Settings {
   retorno_dias: number;
   sinal_tipo: string;
   sinal_valor: number;
-  assinatura_nome: string;
-  assinatura_preco: number;
-  assinatura_aulas_mes: number;
-  assinatura_ativo: boolean;
   dias_semana: string[];
 }
 
@@ -55,31 +51,31 @@ export function SettingsView() {
     }
   }
 
-  if (!settings) return <p style={{ color: "#57534C" }}>Carregando...</p>;
+  if (!settings) return <p class="text-caption">Carregando…</p>;
 
   return (
     <div>
-      {erro && <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>{erro}</p>}
-      {ok && <p style={{ color: "#0D4F2F", background: "#E3F1EA", borderRadius: 12, padding: 12 }}>{ok}</p>}
+      {erro && <p class="status-error rounded-[12px] p-3 text-label mb-3">{erro}</p>}
+      {ok && <p class="status-ok rounded-[12px] p-3 text-label mb-3">{ok}</p>}
 
-      <h3 style={{ fontSize: 18, margin: "8px 0 12px" }}>A borracharia</h3>
+      <h3 class="text-heading mb-3">A borracharia</h3>
       <label class="label" htmlFor="cfg-nome">Nome da borracharia</label>
       <input id="cfg-nome" class="field" value={settings.nome} onInput={(e) => setSettings({ ...settings, nome: (e.target as HTMLInputElement).value })} />
-      <div style={{ marginTop: 12 }}>
+      <div class="mt-3">
         <label class="label" htmlFor="cfg-wa">WhatsApp da borracharia</label>
         <input id="cfg-wa" class="field" inputMode="tel" placeholder="(00) 00000-0000" value={settings.whatsapp} onInput={(e) => setSettings({ ...settings, whatsapp: (e.target as HTMLInputElement).value })} />
       </div>
-      <div style={{ marginTop: 12 }}>
+      <div class="mt-3">
         <label class="label" htmlFor="cfg-end">Endereço</label>
         <input id="cfg-end" class="field" placeholder="Rua, número, bairro" value={settings.endereco} onInput={(e) => setSettings({ ...settings, endereco: (e.target as HTMLInputElement).value })} />
       </div>
 
-      <h3 style={{ fontSize: 18, margin: "24px 0 12px" }}>Horários</h3>
+      <h3 class="text-heading mt-6 mb-3">Horários</h3>
       {DIAS.map((dia, i) => {
-        const h = settings.horarios[String(i)] ?? { aberto: false, inicio: "07:00", fim: "21:00" };
+        const h = settings.horarios[String(i)] ?? { aberto: false, inicio: "08:00", fim: "18:00" };
         return (
-          <div key={i} class="card" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, cursor: "pointer" }}>
+          <div key={dia} class="flex items-center gap-2 mb-2 flex-wrap">
+            <label class="flex items-center gap-2 min-w-[100px] text-label">
               <input
                 type="checkbox"
                 checked={h.aberto}
@@ -89,12 +85,12 @@ export function SettingsView() {
                 })}
                 style={{ width: 20, height: 20, accentColor: "#12663D" }}
               />
-              <span style={{ fontWeight: 600 }}>{dia}</span>
+              {dia}
             </label>
             {h.aberto && (
-              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span class="flex items-center gap-2">
                 <input
-                  class="field"
+                  class="field font-mono"
                   style={{ width: 84, height: 44, padding: "0 8px", textAlign: "center" }}
                   value={h.inicio}
                   onInput={(e) => setSettings({
@@ -102,9 +98,9 @@ export function SettingsView() {
                     horarios: { ...settings.horarios, [String(i)]: { ...h, inicio: (e.target as HTMLInputElement).value } },
                   })}
                 />
-                <span style={{ color: "#57534C" }}>às</span>
+                <span class="text-caption">às</span>
                 <input
-                  class="field"
+                  class="field font-mono"
                   style={{ width: 84, height: 44, padding: "0 8px", textAlign: "center" }}
                   value={h.fim}
                   onInput={(e) => setSettings({
@@ -118,8 +114,8 @@ export function SettingsView() {
         );
       })}
 
-      <div style={{ display: "flex", gap: 12, marginTop: 16 }}>
-        <div style={{ flex: 1 }}>
+      <div class="flex gap-3 mt-4">
+        <div class="flex-1">
           <label class="label" htmlFor="cfg-ant">Antecedência mínima (min)</label>
           <input
             id="cfg-ant" class="field" inputMode="numeric" type="number" min={0}
@@ -127,8 +123,8 @@ export function SettingsView() {
             onInput={(e) => setSettings({ ...settings, antecedencia_minima_min: Number((e.target as HTMLInputElement).value) })}
           />
         </div>
-        <div style={{ flex: 1 }}>
-          <label class="label" htmlFor="cfg-int">Intervalo entre aulas (min)</label>
+        <div class="flex-1">
+          <label class="label" htmlFor="cfg-int">Intervalo entre horários (min)</label>
           <input
             id="cfg-int" class="field" inputMode="numeric" type="number" min={15}
             value={settings.intervalo_min}
@@ -137,8 +133,8 @@ export function SettingsView() {
         </div>
       </div>
 
-      <h3 style={{ fontSize: 18, margin: "24px 0 12px" }}>Lembretes e retorno</h3>
-      <label class="label" htmlFor="cfg-jan">Lembretes antes da aula (minutos, separados por vírgula)</label>
+      <h3 class="text-heading mt-6 mb-3">Lembretes e retorno</h3>
+      <label class="label" htmlFor="cfg-jan">Lembretes antes do horário (minutos, separados por vírgula)</label>
       <input
         id="cfg-jan" class="field" placeholder="1440, 120"
         value={settings.lembrete_janelas.join(", ")}
@@ -147,8 +143,8 @@ export function SettingsView() {
           setSettings({ ...settings, lembrete_janelas: nums });
         }}
       />
-      <div style={{ marginTop: 12 }}>
-        <label class="label" htmlFor="cfg-ret">Dias sem visita para entrar em "Hora de voltar"</label>
+      <div class="mt-3">
+        <label class="label" htmlFor="cfg-ret">Dias sem visita para entrar em Hora de voltar</label>
         <input
           id="cfg-ret" class="field" inputMode="numeric" type="number" min={1}
           value={settings.retorno_dias}
@@ -156,7 +152,7 @@ export function SettingsView() {
         />
       </div>
 
-      <h3 style={{ fontSize: 18, margin: "24px 0 12px" }}>Sinal via Pix</h3>
+      <h3 class="text-heading mt-6 mb-3">Sinal via Pix</h3>
       <label class="label" htmlFor="cfg-sinal-tipo">Tipo de sinal</label>
       <select
         id="cfg-sinal-tipo" class="field"
@@ -168,7 +164,7 @@ export function SettingsView() {
         <option value="percentual">Percentual do total (%)</option>
       </select>
       {settings.sinal_tipo !== "nenhum" && (
-        <div style={{ marginTop: 12 }}>
+        <div class="mt-3">
           <label class="label" htmlFor="cfg-sinal-v">Valor do sinal</label>
           <input
             id="cfg-sinal-v" class="field" inputMode="decimal" type="number" min={0} step="0.01"
@@ -178,43 +174,8 @@ export function SettingsView() {
         </div>
       )}
 
-      <h3 style={{ fontSize: 18, margin: "24px 0 12px" }}>Assinatura da borracharia</h3>
-      <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", marginBottom: 12 }}>
-        <input
-          type="checkbox"
-          checked={settings.assinatura_ativo}
-          onChange={(e) => setSettings({ ...settings, assinatura_ativo: (e.target as HTMLInputElement).checked })}
-          style={{ width: 20, height: 20, accentColor: "#12663D" }}
-        />
-        <span style={{ fontWeight: 600 }}>Assinatura ativa</span>
-      </label>
-      <label class="label" htmlFor="cfg-ass-nome">Nome da assinatura</label>
-      <input
-        id="cfg-ass-nome" class="field" placeholder="Ex.: Mensal ilimitado"
-        value={settings.assinatura_nome}
-        onInput={(e) => setSettings({ ...settings, assinatura_nome: (e.target as HTMLInputElement).value })}
-      />
-      <div style={{ display: "flex", gap: 12, marginTop: 12 }}>
-        <div style={{ flex: 1 }}>
-          <label class="label" htmlFor="cfg-ass-p">Preço mensal (R$)</label>
-          <input
-            id="cfg-ass-p" class="field" inputMode="decimal" type="number" min={0} step="0.01"
-            value={settings.assinatura_preco}
-            onInput={(e) => setSettings({ ...settings, assinatura_preco: Number((e.target as HTMLInputElement).value) })}
-          />
-        </div>
-        <div style={{ flex: 1 }}>
-          <label class="label" htmlFor="cfg-ass-a">Aulas por mês</label>
-          <input
-            id="cfg-ass-a" class="field" inputMode="numeric" type="number" min={0}
-            value={settings.assinatura_aulas_mes}
-            onInput={(e) => setSettings({ ...settings, assinatura_aulas_mes: Number((e.target as HTMLInputElement).value) })}
-          />
-        </div>
-      </div>
-
-      <button class="btn-primary" style={{ marginTop: 24 }} disabled={carregando} onClick={salvar}>
-        {carregando ? "Salvando..." : "Salvar configurações"}
+      <button class="btn-primary mt-6" disabled={carregando} onClick={salvar}>
+        {carregando ? "Salvando…" : "Salvar configurações"}
       </button>
     </div>
   );

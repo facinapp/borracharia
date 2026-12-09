@@ -16,22 +16,34 @@ function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-retencaoRoutes.get("/api/retencao/retorno", async (c) => {
+async function retornoHandler(c: Parameters<typeof requireOwner>[0] & {
+  json: (body: unknown, status?: number) => Response;
+  env?: Record<string, unknown>;
+}) {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
   const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Borracharia";
   const rows = await listarRetorno(tenant, settings.retorno_dias, todayISO());
-  const lista = rows.map((r) => {
+  const clientes = rows.map((r) => {
     const mensagem = retornoMessage({
       shopName,
       clientName: r.client_name,
       diasSemVisita: r.dias_sem_visita,
     });
-    return { ...r, mensagem, whatsapp_link: waMeLink(r.client_phone, mensagem) };
+    return {
+      ...r,
+      nome: r.client_name,
+      telefone: r.client_phone,
+      mensagem,
+      whatsapp_link: waMeLink(r.client_phone, mensagem),
+    };
   });
-  return c.json({ retorno_dias: settings.retorno_dias, lista });
-});
+  return c.json({ retorno_dias: settings.retorno_dias, lista: clientes, clientes });
+}
+
+retencaoRoutes.get("/api/retencao/retorno", retornoHandler as never);
+retencaoRoutes.get("/api/owner/retencao", retornoHandler as never);
 
 retencaoRoutes.post("/api/orders/:id/sinal-confirmado", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);

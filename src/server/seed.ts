@@ -12,10 +12,10 @@ type ClientSeed = [id: number, name: string, phone: string];
 type VehicleSeed = [id: number, clientId: number, brand: string, model: string, year: number, plate: string];
 
 const MECHANICS: MechanicSeed[] = [
-  [1, "Marcos", "Borracheiro e dono", "#15803d", 0],
-  [2, "Paulo", "Borracheiro", "#2563eb", 10],
-  [3, "André", "Borracheiro", "#d97706", 10],
-  [4, "Tiago", "Auxiliar de borracharia", "#7c3aed", 5],
+  [1, "Marcos", "Borracheiro e dono", "#12663D", 0],
+  [2, "Paulo", "Borracheiro", "#12663D", 10],
+  [3, "André", "Borracheiro", "#35855C", 10],
+  [4, "Tiago", "Auxiliar de borracharia", "#0D4F2F", 5],
 ];
 
 const SERVICES: ServiceSeed[] = [

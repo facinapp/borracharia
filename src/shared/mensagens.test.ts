@@ -17,16 +17,16 @@ test("WhatsApp: sem DDD não gera link quebrado", () => {
 
 test("WhatsApp: mensagem de confirmação do dono em PT-BR", () => {
   const msg = confirmacaoDonoMessage({
-    shopName: "Oficina Piloto",
+    shopName: "Borracharia Piloto",
     clientName: "João Silva",
-    serviceName: "Troca de óleo",
+    serviceName: "Troca de pneu",
     staffName: "Paulo",
     date: "2026-12-07",
     startTime: "09:00",
     plate: "ABC1D23",
   });
   assert.ok(msg.includes("João"));
-  assert.ok(msg.includes("Troca de óleo"));
+  assert.ok(msg.includes("Troca de pneu"));
   assert.ok(msg.includes("07/12/2026"));
   assert.ok(msg.includes("09:00"));
   assert.ok(msg.includes("ABC1D23"));

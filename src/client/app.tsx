@@ -91,11 +91,11 @@ export function App() {
       setCaixa(cx);
       setAuthed(true);
       try {
-        const ret = await api<{ clientes: { nome: string; telefone: string; dias_sem_visita: number }[] }>(
-          "GET",
-          "/api/owner/retencao",
-        );
-        setRetencao(ret);
+        const ret = await api<{
+          clientes?: { nome: string; telefone: string; dias_sem_visita: number }[];
+          lista?: { nome: string; telefone: string; dias_sem_visita: number }[];
+        }>("GET", "/api/owner/retencao");
+        setRetencao({ clientes: ret.clientes ?? ret.lista ?? [] });
       } catch {
         setRetencao(null);
       }

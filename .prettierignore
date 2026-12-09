@@ -1,6 +1,0 @@
-pnpm-lock.yaml
-prisma/migrations
-docs
-.next
-node_modules
-src/components/ui

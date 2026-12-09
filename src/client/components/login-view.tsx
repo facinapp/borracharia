@@ -7,7 +7,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
   const [pin, setPin] = useState("");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
-  const [nomeEstudio, setNomeEstudio] = useState("");
+  const [nomeBorracharia, setNomeBorracharia] = useState("");
   const [cadastro, setCadastro] = useState(false);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
@@ -42,7 +42,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
     try {
       const path = cadastro ? "/api/auth/cadastro" : "/api/auth/login";
       const body = cadastro
-        ? { email, senha, nome_estudio: nomeEstudio }
+        ? { email, senha, nome_borracharia: nomeBorracharia }
         : { email, senha };
       const d = await api<{ token: string; tenant: string }>("POST", path, body);
       setToken(d.token, d.tenant);
@@ -129,8 +129,8 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
                 id="nome-estudio"
                 class="field"
                 placeholder="Ex.: Borracharia Yoga Flor"
-                value={nomeEstudio}
-                onInput={(e) => setNomeEstudio((e.target as HTMLInputElement).value)}
+                value={nomeBorracharia}
+                onInput={(e) => setNomeBorracharia((e.target as HTMLInputElement).value)}
               />
             </div>
           )}
