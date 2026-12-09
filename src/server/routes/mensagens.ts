@@ -1,0 +1,92 @@
+import { Hono } from "hono";
+import { get, query, run } from "../db.ts";
+import { tenantId } from "../lib/tenancy.ts";
+import { requireOwner } from "../lib/auth.ts";
+import { renderMensagem, waMeLink } from "../../shared/mensagens.ts";
+
+export const mensagensRoutes = new Hono();
+
+async function guard(c: Parameters<typeof requireOwner>[0]) {
+  return (await requireOwner(c)) !== null;
+}
+
+mensagensRoutes.get("/api/mensagens", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const rows = await query(
+    `SELECT m.*, COUNT(e.id) as envios, SUM(CASE WHEN e.status = 'enviado' THEN 1 ELSE 0 END) as enviados
+     FROM mensagens_agendadas m LEFT JOIN mensagem_envios e ON e.mensagem_id = m.id
+     WHERE m.tenant_id = ? GROUP BY m.id ORDER BY m.created_at DESC`,
+    [tenant],
+  );
+  return c.json({ mensagens: rows });
+});
+
+mensagensRoutes.post("/api/mensagens", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as {
+    titulo?: string; mensagem?: string; client_id?: number; enviar_apos?: string;
+  } | null;
+  const titulo = String(body?.titulo ?? "").trim();
+  const mensagem = String(body?.mensagem ?? "").trim();
+  if (!titulo) return c.json({ error: "Informe o título." }, 400);
+  if (!mensagem) return c.json({ error: "Escreva a mensagem." }, 400);
+  const clientId = Number(body?.client_id ?? 0);
+  const res = await run(
+    "INSERT INTO mensagens_agendadas (tenant_id, titulo, mensagem, tipo, enviar_apos) VALUES (?, ?, ?, 'manual', ?)",
+    [tenant, titulo, mensagem, String(body?.enviar_apos ?? "")],
+  );
+  const mensagemId = Number(res.lastInsertRowid);
+  const clients = clientId > 0
+    ? await query<{ id: number }>(
+        "SELECT id FROM clients WHERE id = ? AND tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0",
+        [clientId, tenant],
+      )
+    : await query<{ id: number }>(
+        "SELECT id FROM clients WHERE tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0 ORDER BY name",
+        [tenant],
+      );
+  for (const cl of clients) {
+    await run(
+      "INSERT INTO mensagem_envios (tenant_id, mensagem_id, client_id) VALUES (?, ?, ?)",
+      [tenant, mensagemId, cl.id],
+    );
+  }
+  return c.json({ ok: true, id: mensagemId, envios: clients.length }, 201);
+});
+
+mensagensRoutes.get("/api/mensagens/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const mensagem = await get("SELECT * FROM mensagens_agendadas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  if (!mensagem) return c.json({ error: "Mensagem não encontrada." }, 404);
+  const envios = await query(
+    `SELECT e.*, c.name as client_name, c.phone as client_phone
+     FROM mensagem_envios e LEFT JOIN clients c ON c.id = e.client_id
+     WHERE e.tenant_id = ? AND e.mensagem_id = ? ORDER BY c.name`,
+    [tenant, id],
+  );
+  const texto = (mensagem as { mensagem: string }).mensagem;
+  const lista = envios.map((e) => {
+    const renderizada = renderMensagem(texto, (e as { client_name: string }).client_name ?? "");
+    return { ...e, mensagem: renderizada, whatsapp_link: waMeLink((e as { client_phone: string }).client_phone ?? "", renderizada) };
+  });
+  return c.json({ ...mensagem, envios: lista });
+});
+
+mensagensRoutes.post("/api/mensagens/:id/envios/:envioId/enviado", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const envio = await get<{ id: number }>(
+    "SELECT id FROM mensagem_envios WHERE id = ? AND mensagem_id = ? AND tenant_id = ?",
+    [Number(c.req.param("envioId")), Number(c.req.param("id")), tenant],
+  );
+  if (!envio) return c.json({ error: "Envio não encontrado." }, 404);
+  await run(
+    "UPDATE mensagem_envios SET status = 'enviado', enviado_em = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [Number(c.req.param("envioId")), tenant],
+  );
+  return c.json({ ok: true });
+});

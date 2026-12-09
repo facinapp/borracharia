@@ -1,0 +1,93 @@
+import { Hono } from "hono";
+import { get, query, run } from "../db.ts";
+import { tenantId } from "../lib/tenancy.ts";
+import { requireOwner } from "../lib/auth.ts";
+import {
+  getSettings, saveSettings, parseHorarios, parseLembreteJanelas, parseSinalTipo, DIAS_SEMANA,
+} from "../lib/settings.ts";
+
+export const settingsRoutes = new Hono();
+
+async function guard(c: Parameters<typeof requireOwner>[0]) {
+  return (await requireOwner(c)) !== null;
+}
+
+settingsRoutes.get("/api/settings", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const settings = await getSettings(tenantId(c));
+  return c.json({ ...settings, dias_semana: DIAS_SEMANA });
+});
+
+settingsRoutes.put("/api/settings", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const current = await getSettings(tenant);
+  const next = { ...current };
+  if (typeof body.nome === "string") next.nome = body.nome.slice(0, 120);
+  if (typeof body.whatsapp === "string") next.whatsapp = body.whatsapp.slice(0, 20);
+  if (typeof body.endereco === "string") next.endereco = body.endereco.slice(0, 200);
+  if (typeof body.antecedencia_minima_min === "number" && body.antecedencia_minima_min >= 0) {
+    next.antecedencia_minima_min = Math.floor(body.antecedencia_minima_min);
+  }
+  if (typeof body.intervalo_min === "number" && body.intervalo_min >= 15 && body.intervalo_min <= 120) {
+    next.intervalo_min = Math.floor(body.intervalo_min);
+  }
+  if (body.horarios !== undefined) {
+    const parsed = parseHorarios(body.horarios);
+    if (!parsed) return c.json({ error: "Horários inválidos." }, 400);
+    next.horarios = parsed;
+  }
+  if (body.lembrete_janelas !== undefined) {
+    const parsed = parseLembreteJanelas(body.lembrete_janelas);
+    if (!parsed) return c.json({ error: "Janelas de lembrete inválidas." }, 400);
+    next.lembrete_janelas = parsed;
+  }
+  if (typeof body.retorno_dias === "number" && body.retorno_dias >= 1 && body.retorno_dias <= 365) {
+    next.retorno_dias = Math.floor(body.retorno_dias);
+  }
+  if (body.sinal_tipo !== undefined) {
+    const parsed = parseSinalTipo(body.sinal_tipo);
+    if (!parsed) return c.json({ error: "Tipo de sinal inválido." }, 400);
+    next.sinal_tipo = parsed;
+  }
+  if (typeof body.sinal_valor === "number" && body.sinal_valor >= 0) next.sinal_valor = body.sinal_valor;
+  await saveSettings(tenant, next);
+  return c.json({ ok: true, settings: next });
+});
+
+settingsRoutes.get("/api/settings/folgas", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const rows = await query(
+    "SELECT id, mechanic_id, dia_semana FROM folgas_mechanic WHERE tenant_id = ? ORDER BY mechanic_id, dia_semana",
+    [tenantId(c)],
+  );
+  return c.json({ folgas: rows });
+});
+
+settingsRoutes.post("/api/settings/folgas", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { mechanic_id?: number; dia_semana?: number } | null;
+  const mechanicId = Number(body?.mechanic_id ?? 0);
+  const dia = Number(body?.dia_semana ?? -1);
+  if (!Number.isInteger(mechanicId) || mechanicId <= 0) return c.json({ error: "Escolha o borracheiro." }, 400);
+  if (!Number.isInteger(dia) || dia < 0 || dia > 6) return c.json({ error: "Dia inválido." }, 400);
+  const mech = await get<{ id: number }>("SELECT id FROM mechanics WHERE id = ? AND tenant_id = ?", [mechanicId, tenant]);
+  if (!mech) return c.json({ error: "Borracheiro não encontrado." }, 404);
+  await run(
+    "INSERT OR IGNORE INTO folgas_mechanic (tenant_id, mechanic_id, dia_semana) VALUES (?, ?, ?)",
+    [tenant, mechanicId, dia],
+  );
+  return c.json({ ok: true }, 201);
+});
+
+settingsRoutes.delete("/api/settings/folgas/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await run(
+    "DELETE FROM folgas_mechanic WHERE id = ? AND tenant_id = ?",
+    [Number(c.req.param("id")), tenantId(c)],
+  );
+  return c.json({ ok: true });
+});
