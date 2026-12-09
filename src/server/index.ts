@@ -1,0 +1,93 @@
+import { Hono } from "hono";
+import { bindDatabase, d1Database, type Database } from "./db.ts";
+import { ensureSeeded } from "./seed.ts";
+import { resolveTenantId } from "./lib/tenancy.ts";
+import { requireOwner, requireOwnerStrict } from "./lib/auth.ts";
+import { registerPublicRoutes } from "./routes/public.ts";
+import { registerOwnerRoutes } from "./routes/owner.ts";
+import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
+import { authRoutes } from "./routes/auth.ts";
+import { settingsRoutes } from "./routes/settings.ts";
+import { lembretesRoutes } from "./routes/lembretes.ts";
+import { retencaoRoutes } from "./routes/retencao.ts";
+import { mensagensRoutes } from "./routes/mensagens.ts";
+
+export type Env = {
+  Bindings: {
+    DB: D1Database;
+    FACIN_TENANT_ID?: string;
+    FACIN_SHOP_NAME?: string;
+    FACIN_PIX_CHAVE?: string;
+    FACIN_PIX_NOME?: string;
+    FACIN_PIX_CIDADE?: string;
+    FACIN_WHATSAPP?: string;
+    FACIN_OWNER_PIN?: string;
+    FACIN_JWT_SECRET?: string;
+    CF_ACCESS_TEAM_DOMAIN?: string;
+    CF_ACCESS_AUD?: string;
+    GOOGLE_CLIENT_ID?: string;
+  };
+  Variables: {
+    tenantId: string;
+  };
+};
+
+const ABERTO = [
+  "/api/health",
+  "/api/auth/login",
+  "/api/auth/cadastro",
+  "/api/auth/google",
+  "/api/auth/access/token",
+  "/api/auth/access/cadastro",
+  "/api/owner/login",
+  "/api/owner/setup",
+  "/api/owner/status",
+  "/api/public/auth-config",
+];
+
+export function createApp(): Hono<Env> {
+  const app = new Hono<Env>();
+
+  app.use("*", async (c, next) => {
+    const raw = c.env.DB as unknown;
+    if (raw && typeof (raw as Database).all === "function") {
+      bindDatabase(raw as Database);
+    } else {
+      bindDatabase(d1Database(c.env.DB));
+    }
+    c.set("tenantId", resolveTenantId(c as never));
+    await ensureSeeded();
+    await next();
+  });
+
+  app.use("/api/*", async (c, next) => {
+    const path: string = c.req.path || "";
+    if (path.startsWith("/api/public/") || ABERTO.includes(path)) {
+      await next();
+      return;
+    }
+    if (path.startsWith("/api/owner/")) {
+      const owner = await requireOwnerStrict(c as never);
+      if (!owner) return c.json({ error: "Login necessário." }, 401);
+      await next();
+      return;
+    }
+    const owner = await requireOwner(c as never);
+    if (!owner) return c.json({ error: "Login necessário." }, 401);
+    await next();
+  });
+
+  app.get("/api/health", (c) => c.json({ ok: true, app: "facin-borracharia" }));
+  registerPrivacidadeRoute(app as never);
+  registerPublicRoutes(app as never);
+  registerOwnerRoutes(app as never);
+  app.route("/", authRoutes);
+  app.route("/", settingsRoutes);
+  app.route("/", lembretesRoutes);
+  app.route("/", retencaoRoutes);
+  app.route("/", mensagensRoutes);
+
+  return app;
+}
+
+export default createApp();
