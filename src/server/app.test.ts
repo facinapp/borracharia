@@ -239,7 +239,8 @@ test("API: privacidade HTML traz a abertura do segmento", async () => {
   const res = await app.request("/privacidade", {}, { DB: db as never });
   assert.equal(res.status, 200);
   const html = await res.text();
-  assert.ok(html.includes("borracharia.facin.app é a plataforma de agendamento e gestão para borracharias."));
+  assert.ok(html.includes("borracharia.facin.app é o agendamento da borracharia, no celular."));
+  assert.equal(html.includes("plataforma"), false);
   assert.ok(html.includes("facin.app"));
 });
 
@@ -410,4 +411,55 @@ test("API: configurações de expediente e retorno", async () => {
   const again = await req("/api/settings");
   assert.equal(again.body.retorno_dias, 45);
   assert.equal(again.body.nome, "Borracharia Teste");
+});
+
+test("API: nome vazio em configuracoes aparece com tenants.nome e salva em configuracoes", async () => {
+  const { req, db } = setup();
+  await req("/api/health");
+  await db.run("UPDATE tenants SET nome = ? WHERE tenant_id = 'default'", ["Pneus do João"]);
+  await db.run("UPDATE configuracoes SET nome = '' WHERE tenant_id = 'default'");
+  const antes = await req("/api/settings");
+  assert.equal(antes.res.status, 200);
+  assert.equal(antes.body.nome, "Pneus do João");
+  const put = await req("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ nome: "Pneus do João" }),
+  });
+  assert.equal(put.res.status, 200);
+  const gravado = await db.get<{ nome: string }>("SELECT nome FROM configuracoes WHERE tenant_id = 'default'");
+  assert.equal(gravado?.nome, "Pneus do João");
+  const empresa = await db.get<{ nome: string }>("SELECT nome FROM tenants WHERE tenant_id = 'default'");
+  assert.equal(empresa?.nome, "Pneus do João");
+});
+
+test("guarda: com Access, token de conta e PIN abrem rota de dono sem JWT do Access", async () => {
+  const { req } = setup(ACCESS_ENV);
+  const sem = await req("/api/owner/resumo");
+  assert.equal(sem.res.status, 401);
+
+  const pin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "2468" }) });
+  assert.equal(pin.res.status, 200);
+  const sessao = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "2468" }) });
+  assert.equal(sessao.res.status, 200);
+  const comPin = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${sessao.body.token}` });
+  assert.equal(comPin.res.status, 200);
+  assert.equal(comPin.res.headers.get("cf-access-jwt-assertion") ?? null, null);
+
+  const cad = await req("/api/auth/cadastro", {
+    method: "POST",
+    body: JSON.stringify({
+      email: "dona@pneus.test",
+      senha: "senha-secreta",
+      nome_borracharia: "Pneus da Dona",
+    }),
+  });
+  assert.equal(cad.res.status, 201);
+  assert.ok(cad.body.token);
+  const outro = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${cad.body.token}` });
+  assert.ok(outro.res.status === 401 || outro.res.status === 403);
+  const dela = await req("/api/owner/resumo", undefined, {
+    authorization: `Bearer ${cad.body.token}`,
+    "x-facin-tenant": String(cad.body.tenant),
+  });
+  assert.equal(dela.res.status, 200);
 });

@@ -21,18 +21,54 @@ export function clearToken(): void {
   localStorage.removeItem(TENANT_KEY);
 }
 
+const SEM_SESSAO = [
+  "/api/auth/login",
+  "/api/auth/cadastro",
+  "/api/auth/google",
+  "/api/owner/login",
+  "/api/owner/setup",
+];
+
+const ERROS_INGLES: Record<string, string> = {
+  Unauthorized: "Login necessário.",
+  Forbidden: "Sem permissão para esta ação.",
+  "Not Found": "Não encontrado.",
+  "Bad Request": "Dados inválidos. Tente de novo.",
+  "Internal Server Error": "Algo deu errado. Tente de novo.",
+  "Failed to fetch": "Sem conexão. Tente de novo.",
+};
+
+/** Mensagem para a tela. Texto do servidor em português passa; inglês cru não. */
+export function textoErro(e: unknown): string {
+  const bruto = (e instanceof Error ? e.message : "").trim();
+  if (!bruto) return "Algo deu errado. Tente de novo.";
+  if (ERROS_INGLES[bruto]) return ERROS_INGLES[bruto];
+  if (/^failed to fetch$/i.test(bruto) || /^networkerror/i.test(bruto)) return "Sem conexão. Tente de novo.";
+  if (/^erro \d+$/i.test(bruto)) return "Não foi possível concluir. Tente de novo.";
+  return bruto;
+}
+
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   const token = getToken();
   if (token) headers.authorization = `Bearer ${token}`;
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error(textoErro(e));
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erro ${res.status}`);
+    if (res.status === 401 && !SEM_SESSAO.some((p) => path.startsWith(p))) {
+      window.dispatchEvent(new Event("facin-sair"));
+    }
+    const cru = (data as { error?: string }).error || `Erro ${res.status}`;
+    throw new Error(textoErro(new Error(cru)));
   }
   return data as T;
 }
@@ -78,6 +114,24 @@ export interface Order {
   service_names?: string | null;
   services?: { id: number; service_id: number; name: string; price: number; duration: number }[];
   parts?: { id: number; part_id: number; name: string; medida?: string; quantity: number; price: number }[];
+}
+
+export interface Cliente {
+  id: number;
+  name: string;
+  email?: string;
+  phone?: string;
+  notes?: string;
+  nao_receber_whatsapp?: number;
+}
+
+export interface Veiculo {
+  id: number;
+  client_id: number;
+  brand?: string;
+  model?: string;
+  year?: number | null;
+  plate: string;
 }
 
 export interface Part {

@@ -92,6 +92,13 @@ async function listOrders(tenant: string, date?: string, status?: string) {
   return rows.map((r) => ({ ...r, status_label: orderStatusLabel(String(r.status)) }));
 }
 
+function campoObrigatorio(campo: string): string {
+  if (campo === "name") return "Informe o nome.";
+  if (campo === "client_id") return "Escolha o cliente.";
+  if (campo === "plate") return "Informe a placa.";
+  return "Preencha os campos obrigatórios.";
+}
+
 /** Atualiza campos de uma tabela com whitelist — nunca muda tenant_id. */
 async function patchRow(
   table: string,
@@ -352,7 +359,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       let body: Record<string, unknown>;
       try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
       for (const req of r.required) {
-        if (body[req] === undefined || body[req] === "") return c.json({ error: `Campo obrigatório: ${req}.` }, 400);
+        if (body[req] === undefined || body[req] === "") return c.json({ error: campoObrigatorio(req) }, 400);
       }
       if (r.path === "vehicles") {
         body.plate = String(body.plate ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");

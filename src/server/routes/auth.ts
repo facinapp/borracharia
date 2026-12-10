@@ -167,7 +167,7 @@ authRoutes.post("/api/auth/slug", async (c) => {
 authRoutes.get("/api/auth/me", async (c) => {
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  return c.json({ tenant, shopName: settings.nome || "Borracharia Piloto" });
+  return c.json({ tenant, shopName: settings.nome || "Borracharia" });
 });
 
 authRoutes.get("/api/public/auth-config", async (c) => {

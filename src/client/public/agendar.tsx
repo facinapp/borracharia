@@ -45,6 +45,7 @@ export function Agendar() {
   const [modelo, setModelo] = useState("");
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
+  const [nomeLoja, setNomeLoja] = useState("");
   const [sucesso, setSucesso] = useState<{
     identifier: string;
     pix: string | null;
@@ -56,6 +57,9 @@ export function Agendar() {
   const dateISO = parseDateBR(dateBR);
 
   useEffect(() => {
+    api<{ nome?: string }>("GET", `/api/public/tenant${qs}`)
+      .then((d) => setNomeLoja((d.nome ?? "").trim()))
+      .catch(() => setNomeLoja(""));
     api<{ servicos: Servico[] }>("GET", `/api/public/servicos${qs}`)
       .then((d) => setServicos(d.servicos))
       .catch(() => setErro("Não consegui carregar os serviços. Tente de novo."));
@@ -171,7 +175,7 @@ export function Agendar() {
     <div class="app-shell py-6 pb-10">
       <header class="flex items-center justify-between">
         <a href={baseHome} class="text-heading text-brand no-underline">
-          facin<span class="text-text-primary">.app</span>
+          {nomeLoja || "facin.app"}
         </a>
         <a href={baseHome} class="text-label text-text-secondary">Voltar</a>
       </header>

@@ -1,6 +1,7 @@
-/** Configurações da borracharia — horários, antecedência, lembretes, sinal. */
+/** Ajustes da borracharia: nome, horários, lembretes e sinal. */
 import { useEffect, useState } from "preact/hooks";
-import { api } from "../api.ts";
+import { api, textoErro } from "../api.ts";
+import { Erro, Esqueleto } from "./ui.tsx";
 
 interface DiaHorario {
   aberto: boolean;
@@ -29,12 +30,17 @@ export function SettingsView() {
   const [erro, setErro] = useState("");
   const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(false);
+  const [inicial, setInicial] = useState(true);
 
-  useEffect(() => {
+  function carregar() {
+    setErro("");
+    setInicial(true);
     api<Settings>("GET", "/api/settings")
-      .then(setSettings)
-      .catch((e) => setErro(e.message));
-  }, []);
+      .then((dados) => { setSettings(dados); setInicial(false); })
+      .catch((e) => { setErro(textoErro(e)); setInicial(false); });
+  }
+
+  useEffect(() => { carregar(); }, []);
 
   async function salvar() {
     if (!settings) return;
@@ -43,22 +49,25 @@ export function SettingsView() {
     setCarregando(true);
     try {
       await api("PUT", "/api/settings", settings);
-      setOk("Configurações salvas.");
+      setOk("Ajustes salvos.");
     } catch (e) {
-      setErro((e as Error).message);
+      setErro(textoErro(e));
     } finally {
       setCarregando(false);
     }
   }
 
-  if (!settings) return <p class="text-caption">Carregando…</p>;
+  if (inicial && !settings) return <Esqueleto linhas={4} />;
+  if (!settings) return <Erro mensagem={erro || "Não consegui carregar os ajustes."} onTentar={carregar} />;
 
   return (
     <div>
+      <h1 class="text-title">Ajustes</h1>
+      <p class="text-caption mt-1 mb-4">Nome, horário de funcionamento, lembretes e sinal.</p>
       {erro && <p class="status-error rounded-[12px] p-3 text-label mb-3">{erro}</p>}
       {ok && <p class="status-ok rounded-[12px] p-3 text-label mb-3">{ok}</p>}
 
-      <h3 class="text-heading mb-3">A borracharia</h3>
+      <h2 class="text-heading mb-3">A borracharia</h2>
       <label class="label" htmlFor="cfg-nome">Nome da borracharia</label>
       <input id="cfg-nome" class="field" value={settings.nome} onInput={(e) => setSettings({ ...settings, nome: (e.target as HTMLInputElement).value })} />
       <div class="mt-3">
@@ -91,7 +100,7 @@ export function SettingsView() {
               <span class="flex items-center gap-2">
                 <input
                   class="field font-mono"
-                  style={{ width: 84, height: 44, padding: "0 8px", textAlign: "center" }}
+                  style={{ width: 96, height: 48, padding: "0 8px", textAlign: "center" }}
                   value={h.inicio}
                   onInput={(e) => setSettings({
                     ...settings,
@@ -101,7 +110,7 @@ export function SettingsView() {
                 <span class="text-caption">às</span>
                 <input
                   class="field font-mono"
-                  style={{ width: 84, height: 44, padding: "0 8px", textAlign: "center" }}
+                  style={{ width: 96, height: 48, padding: "0 8px", textAlign: "center" }}
                   value={h.fim}
                   onInput={(e) => setSettings({
                     ...settings,
