@@ -84,6 +84,17 @@ export function parseHorarios(value: unknown): Horarios | null {
   return out;
 }
 
+/** Nome vazio em `configuracoes` herda `tenants.nome`. O salvamento continua em `configuracoes.nome`. */
+async function nomeVisivel(tenant: string, configurado: string): Promise<string> {
+  const atual = (configurado ?? "").trim();
+  if (atual) return atual;
+  const empresa = await get<{ nome: string }>(
+    "SELECT nome FROM tenants WHERE tenant_id = ?",
+    [tenant],
+  ).catch(() => null);
+  return (empresa?.nome ?? "").trim();
+}
+
 export async function getSettings(tenant: string): Promise<Settings> {
   const row = await get<{
     nome: string; whatsapp: string; endereco: string;
@@ -95,12 +106,16 @@ export async function getSettings(tenant: string): Promise<Settings> {
      FROM configuracoes WHERE tenant_id = ?`,
     [tenant],
   ).catch(() => null);
-  if (!row) return defaultSettings();
+  if (!row) {
+    const base = defaultSettings();
+    base.nome = await nomeVisivel(tenant, "");
+    return base;
+  }
   const parsed = parseHorarios(safeJson(row.horarios));
   const janelas = parseLembreteJanelas(safeJson(row.lembrete_janelas));
   const base = defaultSettings();
   return {
-    nome: row.nome ?? "",
+    nome: await nomeVisivel(tenant, row.nome ?? ""),
     whatsapp: row.whatsapp ?? "",
     endereco: row.endereco ?? "",
     antecedencia_minima_min: Number.isFinite(row.antecedencia_minima_min) ? row.antecedencia_minima_min : base.antecedencia_minima_min,

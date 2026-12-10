@@ -36,7 +36,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <main>
   <p class="marca">facin.app</p>
   <h1>Política de Privacidade</h1>
-  <p>borracharia.facin.app é a plataforma de agendamento e gestão para borracharias.</p>
+  <p>borracharia.facin.app é o agendamento da borracharia, no celular.</p>
 
   <h2>Dados que coletamos</h2>
   <ul>
@@ -48,7 +48,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
   <p>Usamos os dados para o agendamento, a ordem de serviço, o histórico do veículo e os lembretes.</p>
 
   <h2>Compartilhamento</h2>
-  <p>Não vendemos os seus dados nem os compartilhamos com terceiros. Só o necessário para o aplicativo funcionar, a hospedagem na Cloudflare e o login via Google.</p>
+  <p>Não vendemos os seus dados nem os compartilhamos com terceiros. Só o necessário para o agendamento funcionar, a hospedagem na Cloudflare e o login via Google.</p>
 
   <h2>Exclusão dos dados</h2>
   <p>Para pedir a exclusão dos seus dados, fale com a borracharia onde você agendou. Apagamos os dados do cliente (nome, telefone, veículo e histórico de ordens de serviço) em até 30 dias.</p>
@@ -57,7 +57,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
   <p><a href="mailto:usefacin@gmail.com">usefacin@gmail.com</a></p>
 
   <p><a class="voltar" href="/">← Voltar para o agendamento</a></p>
-  <footer>borracharia.facin.app — agendamento e gestão para borracharias.</footer>
+  <footer>borracharia.facin.app. Agendamento da borracharia.</footer>
 </main>
 </body>
 </html>`;

@@ -174,6 +174,112 @@ body {
   font-weight: 600;
 }
 
+button.card {
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.module-nav {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  background: var(--color-elevated);
+  border-top: 1px solid var(--color-border-hairline);
+  margin-left: -20px;
+  margin-right: -20px;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  scrollbar-width: none;
+}
+.module-nav::-webkit-scrollbar { display: none; }
+.module-nav button {
+  flex: 0 0 auto;
+  min-height: 48px;
+  min-width: 48px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.module-nav button.active {
+  background: var(--color-tint);
+  color: var(--color-brand);
+  border-color: var(--color-border-on-brand);
+}
+
+.chip {
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-elevated);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chip.active {
+  background: var(--color-brand);
+  color: var(--color-canvas);
+  border-color: var(--color-brand);
+}
+
+.link-quiet {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-brand);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.skeleton {
+  height: 92px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, var(--color-subtle) 0%, var(--color-elevated) 45%, var(--color-subtle) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.15s ease-in-out infinite;
+}
+@keyframes shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.marca-ponto {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--color-brand);
+  color: var(--color-canvas);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
 .text-display { font-size: 32px; font-weight: 600; line-height: 1.15; }
 .text-title { font-size: 24px; font-weight: 600; line-height: 1.2; }
 .text-heading { font-size: 19px; font-weight: 600; line-height: 1.3; }

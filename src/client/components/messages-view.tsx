@@ -1,150 +1,164 @@
-/** Mensagens do dono — avisos manuais para os alunos, com link wa.me. */
-import { useEffect, useState } from "preact/hooks";
-import { api } from "../api.ts";
+/** Avisos manuais. Nada sai sozinho: o WhatsApp abre no celular, com o texto pronto. */
+import { useState } from "preact/hooks";
+import { api, textoErro } from "../api.ts";
+import { useAsync } from "../lib/use-async.ts";
+import { Aviso, Cabecalho, Campo, Cartao, Corpo, Lista, Voltar } from "./ui.tsx";
 
 interface Mensagem {
   id: number;
   titulo: string;
   mensagem: string;
-  enviar_apos: string;
-  status: string;
   envios: number;
   enviados: number;
 }
 
 interface Envio {
   id: number;
-  aluno_id: number;
-  aluno_name: string;
-  aluno_phone: string;
+  client_name: string;
+  client_phone: string;
   status: string;
   mensagem: string;
   whatsapp_link: string;
 }
 
-export function MessagesView() {
-  const [mensagens, setMensagens] = useState<Mensagem[]>([]);
-  const [titulo, setTitulo] = useState("");
-  const [texto, setTexto] = useState("");
-  const [aberta, setAberta] = useState<null | { id: number; titulo: string; envios: Envio[] }>(null);
-  const [erro, setErro] = useState("");
-  const [carregando, setCarregando] = useState(false);
+type Modo = "lista" | "nova" | "detalhe";
 
-  async function carregar() {
+export function MessagesView() {
+  const [modo, setModo] = useState<Modo>("lista");
+  const [aberta, setAberta] = useState<null | { id: number; titulo: string; envios: Envio[] }>(null);
+  const [erroAcao, setErroAcao] = useState("");
+  const carga = useAsync(async () => (await api<{ mensagens: Mensagem[] }>("GET", "/api/mensagens")).mensagens, []);
+
+  async function abrir(id: number, titulo: string) {
+    setErroAcao("");
     try {
-      const d = await api<{ mensagens: Mensagem[] }>("GET", "/api/mensagens");
-      setMensagens(d.mensagens);
+      const d = await api<{ envios: Envio[] }>("GET", `/api/mensagens/${id}`);
+      setAberta({ id, titulo, envios: d.envios });
+      setModo("detalhe");
     } catch (e) {
-      setErro((e as Error).message);
+      setErroAcao(textoErro(e));
     }
   }
 
-  useEffect(() => { carregar(); }, []);
+  async function marcarEnviado(mensagemId: number, envioId: number, titulo: string) {
+    setErroAcao("");
+    try {
+      await api("POST", `/api/mensagens/${mensagemId}/envios/${envioId}/enviado`);
+      await abrir(mensagemId, titulo);
+      carga.recarregar();
+    } catch (e) {
+      setErroAcao(textoErro(e));
+    }
+  }
+
+  if (modo === "nova") {
+    return <NovaMensagem onVoltar={() => setModo("lista")} onCriada={() => { setModo("lista"); carga.recarregar(); }} />;
+  }
+
+  if (modo === "detalhe" && aberta) {
+    return (
+      <section>
+        <Voltar onClick={() => setModo("lista")} rotulo="Voltar às mensagens" />
+        <h1 class="text-title">{aberta.titulo}</h1>
+        <p class="text-caption mt-1">Toque em WhatsApp, envie, e marque como enviado.</p>
+        {erroAcao ? <div class="mt-3"><Aviso>{erroAcao}</Aviso></div> : null}
+        <div class="mt-4">
+          {aberta.envios.length === 0 ? (
+            <p class="text-caption">Nenhum cliente nesta mensagem.</p>
+          ) : (
+            <Lista>
+              {aberta.envios.map((env) => (
+                <Cartao key={env.id}>
+                  <p class="text-heading">{env.client_name || "Cliente"}</p>
+                  <p class="text-caption">{env.client_phone}</p>
+                  <p class="text-body mt-2 text-text-secondary">{env.mensagem}</p>
+                  {env.status === "enviado" ? (
+                    <p class="status-ok mt-3 inline-block rounded-[12px] px-3 py-2 text-label">Enviado</p>
+                  ) : (
+                    <div class="mt-3 grid gap-2">
+                      <a class="btn-primary" href={env.whatsapp_link} target="_blank" rel="noreferrer">Abrir WhatsApp</a>
+                      <button type="button" class="btn-secondary" onClick={() => marcarEnviado(aberta.id, env.id, aberta.titulo)}>
+                        Marcar enviado
+                      </button>
+                    </div>
+                  )}
+                </Cartao>
+              ))}
+            </Lista>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  const lista = carga.data ?? [];
+  return (
+    <section>
+      <Cabecalho titulo="Mensagens" detalhe="Aviso para os clientes, no WhatsApp, um a um." acao="Nova" onAcao={() => setModo("nova")} />
+      {erroAcao ? <Aviso>{erroAcao}</Aviso> : null}
+      <Corpo
+        carregando={carga.carregando}
+        erro={carga.erro}
+        onTentar={carga.recarregar}
+        vazio={!carga.carregando && !carga.erro && lista.length === 0}
+        vazioTitulo="Nenhuma mensagem"
+        vazioTexto="Escreva um aviso. O WhatsApp abre no seu celular com o texto pronto. Nada é enviado sozinho."
+        vazioAcao="Nova mensagem"
+        onVazio={() => setModo("nova")}
+      >
+        <Lista>
+          {lista.map((m) => (
+            <Cartao key={m.id} onClick={() => abrir(m.id, m.titulo)}>
+              <p class="text-heading">{m.titulo}</p>
+              <p class="text-caption mt-1">{m.enviados ?? 0} de {m.envios ?? 0} enviados</p>
+            </Cartao>
+          ))}
+        </Lista>
+      </Corpo>
+    </section>
+  );
+}
+
+function NovaMensagem(props: { onVoltar: () => void; onCriada: () => void }) {
+  const [titulo, setTitulo] = useState("");
+  const [texto, setTexto] = useState("");
+  const [erro, setErro] = useState("");
+  const [enviando, setEnviando] = useState(false);
 
   async function criar() {
     setErro("");
-    setCarregando(true);
+    setEnviando(true);
     try {
       await api("POST", "/api/mensagens", { titulo, mensagem: texto });
-      setTitulo("");
-      setTexto("");
-      await carregar();
+      props.onCriada();
     } catch (e) {
-      setErro((e as Error).message);
+      setErro(textoErro(e));
     } finally {
-      setCarregando(false);
-    }
-  }
-
-  async function abrir(id: number, tituloMsg: string) {
-    try {
-      const d = await api<{ envios: Envio[] }>("GET", `/api/mensagens/${id}`);
-      setAberta({ id, titulo: tituloMsg, envios: d.envios });
-    } catch (e) {
-      setErro((e as Error).message);
-    }
-  }
-
-  async function marcarEnviado(mensagemId: number, envioId: number) {
-    try {
-      await api("POST", `/api/mensagens/${mensagemId}/envios/${envioId}/enviado`);
-      if (aberta) await abrir(mensagemId, aberta.titulo);
-      await carregar();
-    } catch (e) {
-      setErro((e as Error).message);
+      setEnviando(false);
     }
   }
 
   return (
-    <div>
-      {erro && <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>{erro}</p>}
-
-      <h3 style={{ fontSize: 18, margin: "8px 0 12px" }}>Nova mensagem</h3>
-      <p style={{ color: "#57534C", fontSize: 14, margin: "0 0 12px" }}>
-        Use {"{nome}"} para o primeiro nome do aluno. Nada é enviado sozinho: você toca em
-        "Enviar no WhatsApp" e o WhatsApp abre no seu celular, com a mensagem pronta.
-      </p>
-      <label class="label" htmlFor="msg-titulo">Título</label>
-      <input id="msg-titulo" class="field" placeholder="Ex.: Aula extra de sábado" value={titulo} onInput={(e) => setTitulo((e.target as HTMLInputElement).value)} />
-      <div style={{ marginTop: 12 }}>
+    <section>
+      <Voltar onClick={props.onVoltar} rotulo="Voltar às mensagens" />
+      <h1 class="text-title">Nova mensagem</h1>
+      <p class="text-caption mt-1">Use {"{nome}"} para o primeiro nome do cliente.</p>
+      {erro ? <div class="mt-3"><Aviso>{erro}</Aviso></div> : null}
+      <Campo id="msg-titulo" rotulo="Título" value={titulo} onInput={setTitulo} placeholder="Pneu pronto para retirada" />
+      <div class="mt-3">
         <label class="label" htmlFor="msg-texto">Mensagem</label>
         <textarea
-          id="msg-texto" class="field" style={{ height: 104, padding: 12, resize: "vertical" }}
-          placeholder="Oi, {nome}! ..."
+          id="msg-texto"
+          class="field"
+          style={{ height: 120, padding: 12 }}
+          placeholder="Oi, {nome}! Seu pneu está pronto."
           value={texto}
           onInput={(e) => setTexto((e.target as HTMLTextAreaElement).value)}
         />
       </div>
-      <button class="btn-primary" style={{ marginTop: 16 }} disabled={carregando || !titulo || !texto} onClick={criar}>
-        {carregando ? "Criando..." : "Criar mensagem"}
+      <button type="button" class="btn-primary mt-5" disabled={enviando || !titulo || !texto} onClick={criar}>
+        {enviando ? "Criando…" : "Criar mensagem"}
       </button>
-
-      <h3 style={{ fontSize: 18, margin: "24px 0 12px" }}>Mensagens</h3>
-      {mensagens.length === 0 && <p style={{ color: "#57534C" }}>Nenhuma mensagem ainda.</p>}
-      {mensagens.map((m) => (
-        <div key={m.id} class="card" style={{ marginBottom: 12 }}>
-          <p style={{ margin: 0, fontWeight: 600 }}>{m.titulo}</p>
-          <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>
-            {m.enviados ?? 0} de {m.envios ?? 0} enviados
-          </p>
-          <button
-            style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, padding: "8px 0 0", cursor: "pointer" }}
-            onClick={() => abrir(m.id, m.titulo)}
-          >
-            Ver envios
-          </button>
-        </div>
-      ))}
-
-      {aberta && (
-        <div class="card" style={{ marginTop: 16 }}>
-          <p style={{ margin: 0, fontWeight: 600 }}>{aberta.titulo}</p>
-          {aberta.envios.map((env) => (
-            <div key={env.id} style={{ borderTop: "1px solid #D4CEC2", padding: "12px 0" }}>
-              <p style={{ margin: 0, fontWeight: 600 }}>{env.aluno_name}</p>
-              <p style={{ margin: "4px 0", color: "#4A4640", fontSize: 14 }}>{env.mensagem}</p>
-              {env.status === "enviado" ? (
-                <span class="pill" style={{ background: "#E3F1EA", color: "#0D4F2F" }}>Enviado</span>
-              ) : (
-                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                  <a href={env.whatsapp_link} target="_blank" rel="noreferrer" class="btn-primary" style={{ textDecoration: "none", height: 44, flex: 1 }}>
-                    Enviar no WhatsApp
-                  </a>
-                  <button class="btn-secondary" style={{ height: 44, flex: 1 }} onClick={() => marcarEnviado(aberta.id, env.id)}>
-                    Marcar enviado
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
-          <button
-            style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, padding: "8px 0 0", cursor: "pointer" }}
-            onClick={() => setAberta(null)}
-          >
-            Fechar
-          </button>
-        </div>
-      )}
-    </div>
+    </section>
   );
 }
