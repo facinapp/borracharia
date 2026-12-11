@@ -2,7 +2,9 @@ import { useState } from "preact/hooks";
 import { api, textoErro, type Part } from "../api.ts";
 import { formatBRL } from "../../shared/format.ts";
 import { useAsync } from "../lib/use-async.ts";
+import { usePlano } from "../lib/plano.tsx";
 import { Aviso, Cabecalho, Campo, Cartao, Corpo, Lista, Ok, Voltar } from "./ui.tsx";
+import { Cadeado } from "./cadeado.tsx";
 
 type Modo = "lista" | "novo" | "detalhe";
 
@@ -86,6 +88,8 @@ export function EstoqueView() {
   return (
     <section>
       <Cabecalho titulo="Estoque" detalhe="Pneus, válvulas e o que entra na ordem." acao="Nova peça" onAcao={() => setModo("novo")} />
+      <PorMedida />
+      <div class="mt-6">
       <Corpo
         carregando={carga.carregando}
         erro={carga.erro}
@@ -115,7 +119,54 @@ export function EstoqueView() {
           })}
         </Lista>
       </Corpo>
+      </div>
     </section>
+  );
+}
+
+function PorMedida() {
+  const { plano } = usePlano();
+  const [linhas, setLinhas] = useState<{ medida: string; estoque: number; consumo: number; comprar: number }[] | null>(null);
+  const [erro, setErro] = useState("");
+
+  async function carregar() {
+    setErro("");
+    try {
+      const d = await api<{ medidas: { medida: string; estoque: number; consumo: number; comprar: number }[] }>("GET", "/api/owner/estoque/medidas");
+      setLinhas(d.medidas);
+    } catch (e) {
+      setErro(textoErro(e));
+    }
+  }
+
+  if (plano && !plano.recursos.estoquePorMedida) {
+    return (
+      <Cadeado
+        titulo="Estoque por medida"
+        texto="Giro de cada medida e a lista do que comprar, a partir do que saiu nas ordens. A lista de peças continua aberta."
+        preco={plano.proposta.planoMensal}
+      />
+    );
+  }
+
+  return (
+    <div>
+      <button type="button" class="btn-secondary" onClick={carregar}>Ver giro por medida</button>
+      {erro ? <p class="status-error mt-3 rounded-[12px] p-3 text-label">{erro}</p> : null}
+      {linhas && (
+        <div class="mt-3">
+          <Lista>
+            {linhas.map((l) => (
+              <Cartao key={l.medida}>
+                <p class="text-heading">{l.medida}</p>
+                <p class="text-caption">Estoque {l.estoque} · saiu {l.consumo}</p>
+                {l.comprar > 0 ? <p class="text-label mt-1">Comprar {l.comprar}</p> : null}
+              </Cartao>
+            ))}
+          </Lista>
+        </div>
+      )}
+    </div>
   );
 }
 

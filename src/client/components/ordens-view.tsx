@@ -3,11 +3,13 @@ import { api, textoErro, type Mecanico, type Order, type Part, type Servico } fr
 import { formatBRL, formatDateBR, formatISODateBR, formatPhoneBR, formatPlacaBR, parseDateBR } from "../../shared/format.ts";
 import { FILTROS_OS, PROXIMA_ACAO, hojeISO } from "../lib/os.ts";
 import { useAsync } from "../lib/use-async.ts";
+import { usePlano } from "../lib/plano.tsx";
 import { Aviso, Cabecalho, Campo, Cartao, Corpo, Lista, Voltar } from "./ui.tsx";
 
 type Modo = "lista" | "nova" | "detalhe";
 
 export function OrdensView() {
+  const { plano, recarregar } = usePlano();
   const [modo, setModo] = useState<Modo>("lista");
   const [dateBR, setDateBR] = useState(formatISODateBR(hojeISO()));
   const [filtro, setFiltro] = useState("");
@@ -87,8 +89,9 @@ export function OrdensView() {
       <NovaOrdem
         servicos={carga.data?.servicos ?? []}
         equipe={carga.data?.equipe ?? []}
+        bloqueio={plano?.bloqueiaNovaAbertura ? plano.bloqueio : ""}
         onVoltar={() => setModo("lista")}
-        onCriada={() => { setModo("lista"); carga.recarregar(); }}
+        onCriada={() => { setModo("lista"); carga.recarregar(); recarregar(); }}
       />
     );
   }
@@ -214,6 +217,7 @@ export function OrdensView() {
 function NovaOrdem(props: {
   servicos: Servico[];
   equipe: Mecanico[];
+  bloqueio: string;
   onVoltar: () => void;
   onCriada: () => void;
 }) {
@@ -260,6 +264,7 @@ function NovaOrdem(props: {
       <Voltar onClick={props.onVoltar} rotulo="Voltar às ordens" />
       <h1 class="text-title">Nova ordem</h1>
       <p class="text-caption mt-1">Nome, telefone com DDD, placa e horário.</p>
+      {props.bloqueio ? <div class="mt-3"><Aviso>{props.bloqueio}</Aviso></div> : null}
       {erro ? <div class="mt-3"><Aviso>{erro}</Aviso></div> : null}
       <Campo id="os-nome" rotulo="Nome do cliente" value={nome} onInput={setNome} placeholder="Nome completo" />
       <Campo id="os-tel" rotulo="Telefone com DDD" value={telefone} inputMode="tel" onInput={(v) => setTelefone(formatPhoneBR(v))} placeholder="(00) 00000-0000" />
@@ -286,7 +291,7 @@ function NovaOrdem(props: {
       </div>
       <Campo id="os-data" rotulo="Data" value={data} inputMode="numeric" onInput={(v) => setData(formatDateBR(v))} placeholder="DD/MM/AAAA" />
       <Campo id="os-hora" rotulo="Horário" value={horario} onInput={setHorario} placeholder="09:00" />
-      <button type="button" class="btn-primary mt-5" disabled={enviando} onClick={salvar}>
+      <button type="button" class="btn-primary mt-5" disabled={enviando || Boolean(props.bloqueio)} onClick={salvar}>
         {enviando ? "Abrindo…" : "Abrir ordem"}
       </button>
     </section>

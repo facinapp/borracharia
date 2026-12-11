@@ -3,7 +3,10 @@ import { api } from "../api.ts";
 import { formatBRL, formatDateBR, formatISODateBR, parseDateBR } from "../../shared/format.ts";
 import { hojeISO } from "../lib/os.ts";
 import { useAsync } from "../lib/use-async.ts";
+import { getToken } from "../api.ts";
+import { usePlano } from "../lib/plano.tsx";
 import { Cabecalho, Cartao, Corpo, Lista } from "./ui.tsx";
+import { Cadeado } from "./cadeado.tsx";
 
 interface Caixa {
   total: number;
@@ -19,6 +22,7 @@ const FORMAS: Record<string, string> = {
 };
 
 export function CaixaView() {
+  const { plano } = usePlano();
   const [dateBR, setDateBR] = useState(formatISODateBR(hojeISO()));
   const dateISO = parseDateBR(dateBR) ?? hojeISO();
   const carga = useAsync(async () => {
@@ -84,6 +88,56 @@ export function CaixaView() {
           )}
         </Corpo>
       </div>
+      <FechamentoPeriodo liberado={Boolean(plano?.recursos.caixaPeriodo)} preco={plano?.proposta.planoMensal ?? 39.9} />
     </section>
+  );
+}
+
+function FechamentoPeriodo(props: { liberado: boolean; preco: number }) {
+  const [de, setDe] = useState(formatISODateBR(hojeISO().slice(0, 8) + "01"));
+  const [ate, setAte] = useState(formatISODateBR(hojeISO()));
+  const [erro, setErro] = useState("");
+  const deISO = parseDateBR(de);
+  const ateISO = parseDateBR(ate);
+
+  async function baixar() {
+    if (!deISO || !ateISO) return setErro("Informe as duas datas.");
+    setErro("");
+    const res = await fetch(`/api/owner/caixa/periodo.csv?de=${deISO}&ate=${ateISO}`, {
+      headers: { authorization: `Bearer ${getToken()}` },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErro((data as { error?: string }).error || "Não consegui exportar.");
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "lancamentos.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div class="mt-8">
+      <h2 class="text-heading">Fechamento do período</h2>
+      <p class="text-caption mt-1">Comissão por borracheiro e a lista para guardar.</p>
+      {!props.liberado ? (
+        <div class="mt-3">
+          <Cadeado titulo="Fechamento por período" texto="O caixa do dia segue livre. O período e a exportação abrem no plano pago." preco={props.preco} />
+        </div>
+      ) : (
+        <div class="mt-3">
+          <div class="grid grid-cols-2 gap-3">
+            <input class="field" inputMode="numeric" value={de} onInput={(e) => setDe(formatDateBR((e.target as HTMLInputElement).value))} aria-label="De" />
+            <input class="field" inputMode="numeric" value={ate} onInput={(e) => setAte(formatDateBR((e.target as HTMLInputElement).value))} aria-label="Até" />
+          </div>
+          {erro ? <p class="status-error mt-3 rounded-[12px] p-3 text-label">{erro}</p> : null}
+          <button type="button" class="btn-secondary mt-3" onClick={baixar}>Exportar lançamentos</button>
+        </div>
+      )}
+    </div>
   );
 }

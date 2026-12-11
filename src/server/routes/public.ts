@@ -12,6 +12,7 @@ import { getSettings, horarioDoDia, isFolgaMechanic } from "../lib/settings.ts";
 import { createOrder } from "../lib/create-order.ts";
 import { calcularSinal } from "../lib/retencao.ts";
 import { carregarOrderFila, gerarFilaParaOrder } from "../lib/lembretes.ts";
+import { situacaoDoTenant } from "../lib/plg.ts";
 
 type Env = {
   Bindings: {
@@ -44,6 +45,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     const tenant = tenantId(c);
     const settings = await getSettings(tenant);
     const nome = shopName(c, settings.nome);
+    const situacao = await situacaoDoTenant(tenant);
     return c.json({
       tenant,
       nome,
@@ -51,6 +53,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       endereco: settings.endereco,
       horarios: settings.horarios,
       pix: { configurado: Boolean(c.env?.FACIN_PIX_CHAVE) },
+      marca_facin: situacao.marcaFacin,
     });
   });
 
@@ -247,6 +250,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       sinal_valor: sinalValorCfg,
       sinal_status: sinalStatus,
       sinal_indisponivel: sinalValorCfg > 0 && !pixConfigurado,
+      marca_facin: (await situacaoDoTenant(tenant)).marcaFacin,
     }, 201);
   });
 
@@ -257,6 +261,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     );
     if (!row) return c.json({ error: "Borracharia não encontrada." }, 404);
     const settings = await getSettings(row.tenant_id);
-    return c.json({ tenant: row.tenant_id, nome: settings.nome || row.nome });
+    const situacao = await situacaoDoTenant(row.tenant_id);
+    return c.json({ tenant: row.tenant_id, nome: settings.nome || row.nome, marca_facin: situacao.marcaFacin });
   });
 }

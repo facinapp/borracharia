@@ -1,6 +1,8 @@
 import { api } from "../api.ts";
 import { useAsync } from "../lib/use-async.ts";
-import { Cabecalho, Cartao, Corpo, Lista } from "./ui.tsx";
+import { usePlano } from "../lib/plano.tsx";
+import { Cabecalho, Cartao, Corpo, Esqueleto, Lista } from "./ui.tsx";
+import { Cadeado } from "./cadeado.tsx";
 
 interface ClienteRetorno {
   nome: string;
@@ -11,11 +13,28 @@ interface ClienteRetorno {
 }
 
 export function RetornoView() {
+  const { plano } = usePlano();
+  const liberado = plano?.recursos.horaDeVoltar === true;
   const carga = useAsync(async () => {
+    if (!liberado) return [] as ClienteRetorno[];
     const d = await api<{ clientes?: ClienteRetorno[]; lista?: ClienteRetorno[] }>("GET", "/api/owner/retencao");
     return d.clientes ?? d.lista ?? [];
-  }, []);
+  }, [liberado]);
   const lista = carga.data ?? [];
+
+  if (!plano) return <Esqueleto linhas={2} />;
+  if (!liberado) {
+    return (
+      <section>
+        <Cabecalho titulo="Hora de voltar" detalhe="Quem trocou pneu e está na hora do rodízio." />
+        <Cadeado
+          titulo="A lista de retorno abre no plano pago"
+          texto="O histórico por placa continua aberto. A lista com a mensagem pronta, para chamar quem sumiu, fica no plano pago."
+          preco={plano.proposta.planoMensal}
+        />
+      </section>
+    );
+  }
 
   return (
     <section>

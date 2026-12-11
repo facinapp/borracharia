@@ -14,6 +14,7 @@ interface Loja {
   whatsapp: string;
   endereco: string;
   horarios: Record<string, DiaHorario>;
+  marca_facin?: boolean;
 }
 
 const DIAS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
@@ -56,7 +57,7 @@ export function Landing() {
       api<{ mecanicos?: Mecanico[]; borracheiros?: Mecanico[] }>("GET", `/api/public/mecanicos${q}`),
     ])
       .then(([dados, tenant, sv, mec]) => {
-        setLoja({ ...dados, nome: (tenant.nome || dados.nome || "").trim() });
+        setLoja({ ...dados, nome: (tenant.nome || dados.nome || "").trim(), marca_facin: dados.marca_facin !== false });
         setServicos(sv.servicos ?? []);
         setEquipe(mec.mecanicos ?? mec.borracheiros ?? []);
       })
@@ -67,6 +68,7 @@ export function Landing() {
   useEffect(() => { carregar(); }, []);
 
   const nome = loja?.nome?.trim() ?? "";
+  const mostraMarca = loja?.marca_facin !== false;
   const endereco = loja?.endereco?.trim() ?? "";
   const telefone = (loja?.whatsapp ?? "").trim();
   const horas = diasAbertos(loja?.horarios);
@@ -77,7 +79,7 @@ export function Landing() {
   return (
     <div class="app-shell pb-10">
       <header class="flex items-center justify-between py-5">
-        <p class="text-heading text-brand">facin<span class="text-text-primary">.app</span></p>
+        <p class="text-heading text-brand">{mostraMarca ? "facin.app" : (nome || "Borracharia")}</p>
         <a href="/painel" class="link-quiet">Área da borracharia</a>
       </header>
 
@@ -162,7 +164,7 @@ export function Landing() {
       </section>
 
       <footer class="border-border-hairline border-t py-6 text-center text-caption">
-        <p>{nome || "Borracharia"} no facin.app</p>
+        {mostraMarca ? <p>Horário marcado pelo facin.app</p> : <p>{nome || "Borracharia"}</p>}
         <p class="mt-2">
           <a href="/privacidade" class="underline underline-offset-4">Política de Privacidade</a>
         </p>

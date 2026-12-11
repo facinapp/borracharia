@@ -46,19 +46,24 @@ export function Agendar() {
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [nomeLoja, setNomeLoja] = useState("");
+  const [mostraMarca, setMostraMarca] = useState(true);
   const [sucesso, setSucesso] = useState<{
     identifier: string;
     pix: string | null;
     whatsapp: string;
     sinal_isento?: boolean;
+    marca_facin?: boolean;
   } | null>(null);
 
   const servico = useMemo(() => servicos.find((s) => s.id === servicoId) ?? null, [servicos, servicoId]);
   const dateISO = parseDateBR(dateBR);
 
   useEffect(() => {
-    api<{ nome?: string }>("GET", `/api/public/tenant${qs}`)
-      .then((d) => setNomeLoja((d.nome ?? "").trim()))
+    api<{ nome?: string; marca_facin?: boolean }>("GET", `/api/public/tenant${qs}`)
+      .then((d) => {
+        setNomeLoja((d.nome ?? "").trim());
+        setMostraMarca(d.marca_facin !== false);
+      })
       .catch(() => setNomeLoja(""));
     api<{ servicos: Servico[] }>("GET", `/api/public/servicos${qs}`)
       .then((d) => setServicos(d.servicos))
@@ -100,6 +105,7 @@ export function Agendar() {
         pix: string | null;
         whatsapp: string;
         sinal_isento?: boolean;
+        marca_facin?: boolean;
       }>("POST", `/api/public/agendamentos${qs}`, {
         nome: nome.trim(),
         telefone,
@@ -118,7 +124,9 @@ export function Agendar() {
         pix: res.pix,
         whatsapp: res.whatsapp,
         sinal_isento: res.sinal_isento,
+        marca_facin: res.marca_facin,
       });
+      if (res.marca_facin === false) setMostraMarca(false);
     } catch (e) {
       setErro(e instanceof Error ? e.message : "Não consegui agendar. Tente de novo.");
     } finally {
@@ -166,6 +174,7 @@ export function Agendar() {
           <a href={baseHome} class="mt-6 inline-block text-label text-brand underline underline-offset-4">
             Voltar ao início
           </a>
+          {mostraMarca ? <p class="text-caption mt-4">Horário marcado pelo facin.app</p> : null}
         </div>
       </div>
     );
@@ -175,7 +184,7 @@ export function Agendar() {
     <div class="app-shell py-6 pb-10">
       <header class="flex items-center justify-between">
         <a href={baseHome} class="text-heading text-brand no-underline">
-          {nomeLoja || "facin.app"}
+          {mostraMarca ? (nomeLoja || "facin.app") : (nomeLoja || "Borracharia")}
         </a>
         <a href={baseHome} class="text-label text-text-secondary">Voltar</a>
       </header>

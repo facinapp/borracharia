@@ -1,0 +1,236 @@
+/**
+ * Plano do tenant, recursos pagos e registro manual. Sem cobrança.
+ */
+import { Hono } from "hono";
+import { get, query, run } from "../db.ts";
+import { tenantId } from "../lib/tenancy.ts";
+import { hashPin } from "../lib/owner-crypto.ts";
+import {
+  contarContas,
+  exigirRecursoPago,
+  registrarAcaoPlano,
+  resumoPorMedida,
+  situacaoDoTenant,
+} from "../lib/plg.ts";
+import { TEXTO_RECURSO_PAGO, mesSaoPaulo, podeAbrirAcesso, rotuloMes } from "../lib/plg-regras.ts";
+import { waMeLink } from "../../shared/mensagens.ts";
+
+export const planoRoutes = new Hono();
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function intervaloDoMes(mes: string): { de: string; ate: string } {
+  const [ano, numero] = mes.split("-").map(Number);
+  const ultimo = new Date(Date.UTC(ano, numero, 0)).getUTCDate();
+  return { de: `${mes}-01`, ate: `${mes}-${String(ultimo).padStart(2, "0")}` };
+}
+
+function periodo(c: { req: { query: (name: string) => string | undefined } }) {
+  const mes = mesSaoPaulo(new Date());
+  const padrao = intervaloDoMes(mes);
+  const de = c.req.query("de") || padrao.de;
+  const ate = c.req.query("ate") || padrao.ate;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(de) || !/^\d{4}-\d{2}-\d{2}$/.test(ate) || de > ate) return null;
+  return { de, ate };
+}
+
+planoRoutes.get("/api/owner/plano", async (c) => {
+  const tenant = tenantId(c);
+  const situacao = await situacaoDoTenant(tenant);
+  const contas = await contarContas(tenant);
+  return c.json({ ...situacao, usuarios: { usados: Math.max(contas, 1), contas, limite: situacao.limiteUsuarios, extras: situacao.usuariosExtras } });
+});
+
+planoRoutes.post("/api/owner/plano", async (c) => {
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { acao?: string } | null;
+  const acao = body?.acao;
+  if (acao !== "pago" && acao !== "gratis" && acao !== "avulso" && acao !== "usuario_extra") {
+    return c.json({ error: "Ação inválida. Use pago, grátis, mês avulso ou acesso extra." }, 400);
+  }
+  const situacao = await registrarAcaoPlano(tenant, acao);
+  const contas = await contarContas(tenant);
+  return c.json({
+    ok: true,
+    origem: "manual",
+    ...situacao,
+    usuarios: { usados: Math.max(contas, 1), contas, limite: situacao.limiteUsuarios, extras: situacao.usuariosExtras },
+  });
+});
+
+planoRoutes.get("/api/owner/usuarios", async (c) => {
+  const tenant = tenantId(c);
+  const situacao = await situacaoDoTenant(tenant);
+  const contas = await contarContas(tenant);
+  const linhas = await query<{ id: number; email: string; nome: string }>(
+    "SELECT id, email, nome FROM tenant_contas WHERE tenant_id = ? ORDER BY id",
+    [tenant],
+  );
+  return c.json({
+    limite: situacao.limiteUsuarios,
+    contas: linhas,
+    podeAdicionar: podeAbrirAcesso(contas, situacao.limiteUsuarios),
+  });
+});
+
+planoRoutes.post("/api/owner/usuarios", async (c) => {
+  const tenant = tenantId(c);
+  const situacao = await situacaoDoTenant(tenant);
+  const contas = await contarContas(tenant);
+  if (!podeAbrirAcesso(contas, situacao.limiteUsuarios)) {
+    const texto = situacao.pagoAtivo
+      ? "Os acessos inclusos já estão em uso. Registre um acesso extra em Ajustes. A proposta é R$ 9,90 por mês, sem cobrança automática."
+      : "O plano grátis tem 1 acesso ao painel. O plano pago inclui 2: você e um borracheiro. Ainda não há cobrança.";
+    return c.json({ error: texto }, 403);
+  }
+  const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string } | null;
+  const email = String(body?.email ?? "").trim().toLowerCase();
+  const senha = String(body?.senha ?? "");
+  const nome = String(body?.nome ?? "").trim();
+  if (!EMAIL_RE.test(email)) return c.json({ error: "E-mail inválido." }, 400);
+  if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
+  if (nome.length < 2) return c.json({ error: "Informe o nome de quem vai acessar." }, 400);
+  const dupe = await get("SELECT email FROM tenant_contas WHERE email = ?", [email]);
+  if (dupe) return c.json({ error: "Este e-mail já tem acesso." }, 409);
+  await run(
+    "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, ?, '')",
+    [tenant, email, nome, await hashPin(senha)],
+  );
+  return c.json({ ok: true }, 201);
+});
+
+planoRoutes.get("/api/owner/relatorios", async (c) => {
+  const tenant = tenantId(c);
+  const acesso = await exigirRecursoPago(tenant, "relatorios");
+  if (!acesso.ok) return c.json({ error: TEXTO_RECURSO_PAGO }, 403);
+  const janela = periodo(c);
+  if (!janela) return c.json({ error: "Informe um período válido." }, 400);
+  const porBorracheiro = await query(
+    `SELECT COALESCE(m.name, 'Sem borracheiro') as nome,
+            COUNT(*) as ordens, SUM(o.total_price) as receita, SUM(o.comissao_valor) as comissao
+     FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
+     WHERE o.tenant_id = ? AND o.status = 'entregue' AND o.scheduled_date >= ? AND o.scheduled_date <= ?
+     GROUP BY COALESCE(m.name, 'Sem borracheiro')
+     ORDER BY receita DESC`,
+    [tenant, janela.de, janela.ate],
+  );
+  const porServico = await query(
+    `SELECT s.name as nome, COUNT(*) as vezes, SUM(os.price) as receita
+     FROM order_services os
+     JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id
+     JOIN orders o ON o.id = os.order_id AND o.tenant_id = os.tenant_id
+     WHERE os.tenant_id = ? AND o.status = 'entregue' AND o.scheduled_date >= ? AND o.scheduled_date <= ?
+     GROUP BY s.name
+     ORDER BY vezes DESC`,
+    [tenant, janela.de, janela.ate],
+  );
+  const picos = await query(
+    `SELECT substr(start_time, 1, 2) as hora, COUNT(*) as ordens
+     FROM orders
+     WHERE tenant_id = ? AND status != 'cancelado' AND scheduled_date >= ? AND scheduled_date <= ?
+     GROUP BY hora
+     ORDER BY ordens DESC, hora ASC`,
+    [tenant, janela.de, janela.ate],
+  );
+  return c.json({ ...janela, mes: rotuloMes(janela.de.slice(0, 7)), porBorracheiro, porServico, picos });
+});
+
+planoRoutes.get("/api/owner/caixa/periodo", async (c) => {
+  const tenant = tenantId(c);
+  const acesso = await exigirRecursoPago(tenant, "caixaPeriodo");
+  if (!acesso.ok) return c.json({ error: TEXTO_RECURSO_PAGO }, 403);
+  const janela = periodo(c);
+  if (!janela) return c.json({ error: "Informe um período válido." }, 400);
+  const linhas = await lancamentos(tenant, janela.de, janela.ate);
+  const total = linhas.reduce((acc, l) => acc + l.valor, 0);
+  const comissao = linhas.reduce((acc, l) => acc + l.comissao, 0);
+  return c.json({ ...janela, total, comissao, linhas });
+});
+
+planoRoutes.get("/api/owner/caixa/periodo.csv", async (c) => {
+  const tenant = tenantId(c);
+  const acesso = await exigirRecursoPago(tenant, "caixaPeriodo");
+  if (!acesso.ok) return c.json({ error: TEXTO_RECURSO_PAGO }, 403);
+  const janela = periodo(c);
+  if (!janela) return c.json({ error: "Informe um período válido." }, 400);
+  const linhas = await lancamentos(tenant, janela.de, janela.ate);
+  const csv = [
+    "data,ordem,cliente,forma,valor,borracheiro,comissao",
+    ...linhas.map((l) => [l.data, l.ordem, l.cliente, l.forma, l.valor, l.borracheiro, l.comissao]
+      .map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")),
+  ].join("\n");
+  return c.text(csv, 200, { "content-type": "text/csv; charset=utf-8" });
+});
+
+planoRoutes.get("/api/owner/estoque/medidas", async (c) => {
+  const tenant = tenantId(c);
+  const acesso = await exigirRecursoPago(tenant, "estoquePorMedida");
+  if (!acesso.ok) return c.json({ error: TEXTO_RECURSO_PAGO }, 403);
+  const janela = periodo(c);
+  if (!janela) return c.json({ error: "Informe um período válido." }, 400);
+  const medidas = await resumoPorMedida(tenant, janela.de, janela.ate);
+  return c.json({ ...janela, medidas });
+});
+
+planoRoutes.get("/api/owner/fila", async (c) => {
+  const tenant = tenantId(c);
+  const acesso = await exigirRecursoPago(tenant, "filaDoDia");
+  if (!acesso.ok) return c.json({ error: TEXTO_RECURSO_PAGO }, 403);
+  const lembretes = await query<{
+    id: number; tipo: string; mensagem: string; nome: string; telefone: string; identifier: string;
+  }>(
+    `SELECT l.id, l.tipo, l.mensagem, c.name as nome, c.phone as telefone, o.identifier
+     FROM lembretes_fila l
+     JOIN orders o ON o.id = l.order_id AND o.tenant_id = l.tenant_id
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = l.tenant_id
+     WHERE l.tenant_id = ? AND l.status = 'pendente'
+     ORDER BY l.enviar_apos`,
+    [tenant],
+  );
+  const prontos = await query<{ id: number; identifier: string; nome: string; telefone: string; plate: string }>(
+    `SELECT o.id, o.identifier, c.name as nome, c.phone as telefone, v.plate
+     FROM orders o
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
+     LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id
+     WHERE o.tenant_id = ? AND o.status = 'pronto'
+     ORDER BY o.updated_at DESC`,
+    [tenant],
+  );
+  const itens = [
+    ...lembretes.map((l) => ({
+      tipo: l.tipo || "lembrete",
+      titulo: l.identifier,
+      nome: l.nome || "Cliente",
+      mensagem: l.mensagem,
+      whatsapp: waMeLink(l.telefone ?? "", l.mensagem),
+    })),
+    ...prontos.map((p) => {
+      const mensagem = `Oi, ${(p.nome || "cliente").split(" ")[0]}! O veículo ${p.plate || ""} está pronto para retirada.`;
+      return {
+        tipo: "carro_pronto",
+        titulo: p.identifier,
+        nome: p.nome || "Cliente",
+        mensagem,
+        whatsapp: waMeLink(p.telefone ?? "", mensagem),
+      };
+    }),
+  ];
+  return c.json({ itens });
+});
+
+async function lancamentos(tenant: string, de: string, ate: string) {
+  const rows = await query<{
+    data: string; ordem: string; cliente: string; forma: string; valor: number; borracheiro: string; comissao: number;
+  }>(
+    `SELECT o.scheduled_date as data, o.identifier as ordem, COALESCE(c.name, '') as cliente,
+            COALESCE(o.forma_pagamento, '') as forma, o.total_price as valor,
+            COALESCE(m.name, '') as borracheiro, o.comissao_valor as comissao
+     FROM orders o
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
+     LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
+     WHERE o.tenant_id = ? AND o.status = 'entregue' AND o.scheduled_date >= ? AND o.scheduled_date <= ?
+     ORDER BY o.scheduled_date, o.start_time`,
+    [tenant, de, ate],
+  );
+  return rows.map((r) => ({ ...r, valor: Number(r.valor), comissao: Number(r.comissao) }));
+}

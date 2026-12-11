@@ -13,7 +13,10 @@ import { CaixaView } from "./components/caixa-view.tsx";
 import { MessagesView } from "./components/messages-view.tsx";
 import { RetornoView } from "./components/retorno-view.tsx";
 import { SettingsView } from "./components/settings-view.tsx";
+import { RelatoriosView } from "./components/relatorios-view.tsx";
+import { PlanoFaixa } from "./components/plano-faixa.tsx";
 import { Esqueleto } from "./components/ui.tsx";
+import { PlanoProvider } from "./lib/plano.tsx";
 import type { Modulo } from "./lib/modulos.ts";
 
 export function App() {
@@ -78,6 +81,8 @@ export function App() {
           Sair
         </button>
       </header>
+      <PlanoProvider>
+      <PlanoFaixa />
       <main class="flex-1 pb-6">
         {modulo === "hoje" && <HojeView onIr={setModulo} />}
         {modulo === "ordens" && <OrdensView />}
@@ -87,10 +92,12 @@ export function App() {
         {modulo === "estoque" && <EstoqueView />}
         {modulo === "borracheiros" && <BorracheirosView />}
         {modulo === "caixa" && <CaixaView />}
+        {modulo === "relatorios" && <RelatoriosView />}
         {modulo === "mensagens" && <MessagesView />}
         {modulo === "retorno" && <RetornoView />}
         {modulo === "ajustes" && <SettingsView />}
       </main>
+      </PlanoProvider>
       <MenuModulos atual={modulo} onMudar={setModulo} />
     </div>
   );

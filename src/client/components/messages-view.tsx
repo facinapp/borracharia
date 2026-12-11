@@ -2,7 +2,9 @@
 import { useState } from "preact/hooks";
 import { api, textoErro } from "../api.ts";
 import { useAsync } from "../lib/use-async.ts";
+import { usePlano } from "../lib/plano.tsx";
 import { Aviso, Cabecalho, Campo, Cartao, Corpo, Lista, Voltar } from "./ui.tsx";
+import { Cadeado } from "./cadeado.tsx";
 
 interface Mensagem {
   id: number;
@@ -95,6 +97,7 @@ export function MessagesView() {
   return (
     <section>
       <Cabecalho titulo="Mensagens" detalhe="Aviso para os clientes, no WhatsApp, um a um." acao="Nova" onAcao={() => setModo("nova")} />
+      <FilaDoDia />
       {erroAcao ? <Aviso>{erroAcao}</Aviso> : null}
       <Corpo
         carregando={carga.carregando}
@@ -116,6 +119,56 @@ export function MessagesView() {
         </Lista>
       </Corpo>
     </section>
+  );
+}
+
+function FilaDoDia() {
+  const { plano } = usePlano();
+  const [itens, setItens] = useState<{ tipo: string; titulo: string; nome: string; mensagem: string; whatsapp: string }[] | null>(null);
+  const [erro, setErro] = useState("");
+
+  async function abrir() {
+    setErro("");
+    try {
+      const d = await api<{ itens: { tipo: string; titulo: string; nome: string; mensagem: string; whatsapp: string }[] }>("GET", "/api/owner/fila");
+      setItens(d.itens);
+    } catch (e) {
+      setErro(textoErro(e));
+    }
+  }
+
+  if (plano && !plano.recursos.filaDoDia) {
+    return (
+      <div class="mb-6">
+        <Cadeado
+          titulo="Fila do dia"
+          texto="Confirmações, carro pronto e lembretes numa lista só. Cada toque abre o WhatsApp no seu celular. O aviso avulso continua livre."
+          preco={plano.proposta.planoMensal}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div class="mb-6">
+      <button type="button" class="btn-secondary" onClick={abrir}>Abrir fila do dia</button>
+      {erro ? <p class="status-error mt-3 rounded-[12px] p-3 text-label">{erro}</p> : null}
+      {itens && itens.length === 0 ? <p class="text-caption mt-3">Nada pendente na fila.</p> : null}
+      {itens && itens.length > 0 ? (
+        <div class="mt-3">
+          <Lista>
+            {itens.map((item, i) => (
+              <Cartao key={`${item.titulo}-${i}`}>
+                <p class="text-label text-brand">{item.tipo === "carro_pronto" ? "Carro pronto" : "Lembrete"}</p>
+                <p class="text-heading mt-1">{item.nome}</p>
+                <p class="text-caption mt-1">{item.mensagem}</p>
+                {item.whatsapp ? <a class="btn-primary mt-3" href={item.whatsapp} target="_blank" rel="noreferrer">Abrir WhatsApp</a> : null}
+              </Cartao>
+            ))}
+          </Lista>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

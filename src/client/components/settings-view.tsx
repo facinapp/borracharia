@@ -2,6 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, textoErro } from "../api.ts";
 import { Erro, Esqueleto } from "./ui.tsx";
+import { PlanoPainel } from "./plano-painel.tsx";
 
 interface DiaHorario {
   aberto: boolean;
@@ -67,6 +68,7 @@ export function SettingsView() {
       {erro && <p class="status-error rounded-[12px] p-3 text-label mb-3">{erro}</p>}
       {ok && <p class="status-ok rounded-[12px] p-3 text-label mb-3">{ok}</p>}
 
+      <PlanoPainel />
       <h2 class="text-heading mb-3">A borracharia</h2>
       <label class="label" htmlFor="cfg-nome">Nome da borracharia</label>
       <input id="cfg-nome" class="field" value={settings.nome} onInput={(e) => setSettings({ ...settings, nome: (e.target as HTMLInputElement).value })} />
