@@ -251,6 +251,18 @@ button.card {
   text-decoration: none;
 }
 
+.medidor {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-subtle);
+  overflow: hidden;
+}
+.medidor > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
 .skeleton {
   height: 92px;
   border-radius: 12px;

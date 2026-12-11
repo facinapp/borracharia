@@ -29,6 +29,8 @@ import {
   applyStockDecrement, applyStockReturn, summarizeCaixa,
 } from "../lib/orders.ts";
 import { digitsOnly } from "../../shared/format.ts";
+import { situacaoDoTenant } from "../lib/plg.ts";
+import { TEXTO_BLOQUEIO } from "../lib/plg-regras.ts";
 
 type Env = {
   Bindings: {
@@ -194,6 +196,8 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
 
   app.post("/api/orders", async (c) => {
     const tenant = tenantId(c);
+    const situacao = await situacaoDoTenant(tenant);
+    if (situacao.bloqueiaNovaAbertura) return c.json({ error: TEXTO_BLOQUEIO }, 403);
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
     const result = await createOrder(tenant, {

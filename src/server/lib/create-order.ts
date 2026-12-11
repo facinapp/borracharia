@@ -7,6 +7,7 @@ import { addMinutes, findConflicts, describeConflicts, type Busy } from "../sche
 import { nextOrderIdentifier } from "./identifiers.ts";
 import { getSettings, horarioDoDia, isFolgaMechanic } from "./settings.ts";
 import { calcularSinal } from "./retencao.ts";
+import { contarAtendimentoAberto } from "./plg.ts";
 
 export interface CreateOrderInput {
   nome: string;
@@ -179,6 +180,7 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
       [tenant, orderId, s.id, s.price, s.duration],
     );
   }
+  await contarAtendimentoAberto(tenant, orderId);
   const order = await get<Record<string, unknown>>("SELECT * FROM orders WHERE id = ? AND tenant_id = ?", [orderId, tenant]);
   return { ok: true, order: { ...(order ?? {}), mechanic_name: mechanic.name, plate } };
 }

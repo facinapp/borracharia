@@ -5,6 +5,8 @@ import { requireOwner } from "../lib/auth.ts";
 import { getSettings } from "../lib/settings.ts";
 import { listarRetorno } from "../lib/retencao.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
+import { exigirRecursoPago } from "../lib/plg.ts";
+import { TEXTO_RECURSO_PAGO } from "../lib/plg-regras.ts";
 
 export const retencaoRoutes = new Hono();
 
@@ -22,6 +24,8 @@ async function retornoHandler(c: Parameters<typeof requireOwner>[0] & {
 }) {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
+  const acesso = await exigirRecursoPago(tenant, "horaDeVoltar");
+  if (!acesso.ok) return c.json({ error: TEXTO_RECURSO_PAGO }, 403);
   const settings = await getSettings(tenant);
   const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Borracharia";
   const rows = await listarRetorno(tenant, settings.retorno_dias, todayISO());
