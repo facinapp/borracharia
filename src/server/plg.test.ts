@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import type { Database } from "./db.ts";
 import { contarAtendimentoAberto } from "./lib/plg.ts";
 import { PLG_MIGRATION_SQL } from "./lib/plg.ts";
 import { avaliarPlano, mesSaoPaulo, planoVazio, TEXTO_BLOQUEIO } from "./lib/plg-regras.ts";
@@ -190,6 +191,51 @@ test("PLG: tenant A não vê nem altera o uso do tenant B, e a marca some no pag
   assert.equal((await req("/api/owner/relatorios")).res.status, 200);
   const relOutro = await req("/api/owner/relatorios", undefined, { "x-facin-tenant": "outra-borracharia" });
   assert.equal(relOutro.res.status, 403);
+});
+
+test("PLG: exec multilinha do D1 não derruba health, rota pública nem rota do dono", async () => {
+  const { db, sqlite } = makeTestDb();
+  sqlite.exec("DROP TABLE IF EXISTS uso_registro; DROP TABLE IF EXISTS uso_mensal; DROP TABLE IF EXISTS tenant_plano;");
+  let execMultilinha = 0;
+  const restrito: Database = {
+    all: (sql, params) => db.all(sql, params),
+    get: (sql, params) => db.get(sql, params),
+    run: (sql, params) => db.run(sql, params),
+    async exec(sql: string) {
+      if (sql.includes("\n")) {
+        execMultilinha += 1;
+        throw new Error("D1 exec não executa script multilinha");
+      }
+      await db.exec(sql);
+    },
+  };
+  const app = createApp();
+  const env = {
+    DB: restrito as never,
+    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
+    CF_ACCESS_AUD: "aud-de-teste-nao-usar-em-producao",
+  };
+  const pedir = (path: string) => app.request(path, { headers: { "content-type": "application/json" } }, env);
+
+  const health = await pedir("/api/health");
+  const publica = await pedir("/api/public/servicos");
+  const dono = await pedir("/api/owner/plano");
+  assert.equal(health.status, 200);
+  assert.equal(publica.status, 200);
+  assert.equal(dono.status, 401);
+  assert.notEqual(health.status, 500);
+  assert.notEqual(publica.status, 500);
+  assert.notEqual(dono.status, 500);
+  assert.equal(execMultilinha, 0);
+
+  const tabela = sqlite.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tenant_plano'",
+  ).get() as { name: string } | undefined;
+  assert.equal(tabela?.name, "tenant_plano");
+  const uso = sqlite.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'uso_mensal'",
+  ).get() as { name: string } | undefined;
+  assert.equal(uso?.name, "uso_mensal");
 });
 
 test("PLG: grátis tem 1 acesso, pago inclui 2, extra é registro manual", async () => {

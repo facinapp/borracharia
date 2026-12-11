@@ -2,7 +2,7 @@
  * Plano e uso mensal no D1 do produto. Toda leitura filtra tenant_id.
  * O contador sobe uma vez por OS aberta, no mês de São Paulo em que ela nasceu.
  */
-import { exec, get, query, run } from "../db.ts";
+import { get, query, run } from "../db.ts";
 import {
   PLG,
   avaliarPlano,
@@ -47,13 +47,32 @@ export function plgMigrationSql(): string {
   return PLG_MIGRATION_SQL;
 }
 
-/** Cria as tabelas do PLG se ainda não existirem. Idempotente. */
+/** Um comando por vez. O exec() do D1 quebra script com várias linhas. */
+export function comandosSql(sql: string): string[] {
+  return sql.split(";").map((parte) => parte.trim()).filter((parte) => parte.length > 0);
+}
+
+/**
+ * Garante as tabelas do PLG. Nunca lança: uma falha aqui não pode virar 500
+ * na requisição. Cada CREATE vai sozinho no prepare/run, que o D1 executa
+ * inteiro. Banco novo recebe as tabelas; banco que já tem segue igual.
+ */
 export async function ensurePlg(): Promise<void> {
-  await exec(plgMigrationSql());
-  await run(
-    "INSERT OR IGNORE INTO _meta (key, value) VALUES (?, 'ok')",
-    [`migration_${PLG_MIGRATION_ID}`],
-  );
+  for (const comando of comandosSql(plgMigrationSql())) {
+    try {
+      await run(comando);
+    } catch {
+      // CREATE seguinte ainda roda. A requisição não cai.
+    }
+  }
+  try {
+    await run(
+      "INSERT OR IGNORE INTO _meta (key, value) VALUES (?, 'ok')",
+      [`migration_${PLG_MIGRATION_ID}`],
+    );
+  } catch {
+    // O registro em _meta é só controle. A API segue.
+  }
 }
 
 interface PlanoDb {
