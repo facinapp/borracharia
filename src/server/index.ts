@@ -13,6 +13,8 @@ import { retencaoRoutes } from "./routes/retencao.ts";
 import { mensagensRoutes } from "./routes/mensagens.ts";
 import { planoRoutes } from "./routes/plano.ts";
 import { ensurePlg } from "./lib/plg.ts";
+import { configurarThelinkpays } from "./lib/thelinkpays.ts";
+import { thelinkpaysRoutes } from "./routes/thelinkpays.ts";
 
 export type Env = {
   Bindings: {
@@ -58,6 +60,7 @@ export function createApp(): Hono<Env> {
       bindDatabase(d1Database(c.env.DB));
     }
     c.set("tenantId", resolveTenantId(c as never));
+    configurarThelinkpays(c.env as never);
     await ensureSeeded();
     await ensurePlg();
     await next();
@@ -84,6 +87,7 @@ export function createApp(): Hono<Env> {
   registerPrivacidadeRoute(app as never);
   registerPublicRoutes(app as never);
   registerOwnerRoutes(app as never);
+  app.route("/", thelinkpaysRoutes as never);
   app.route("/", authRoutes);
   app.route("/", settingsRoutes);
   app.route("/", lembretesRoutes);
