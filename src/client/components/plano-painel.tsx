@@ -3,8 +3,10 @@ import { api, textoErro } from "../api.ts";
 import { formatBRL } from "../../shared/format.ts";
 import { usePlano } from "../lib/plano.tsx";
 import { Aviso, Ok } from "./ui.tsx";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 export function PlanoPainel() {
+  const tlp = useThelinkpays();
   const { plano, recarregar } = usePlano();
   const [erro, setErro] = useState("");
   const [ok, setOk] = useState("");
@@ -52,25 +54,31 @@ export function PlanoPainel() {
   return (
     <section class="mb-8">
       <h2 class="text-heading">Plano da borracharia</h2>
+      {!tlp?.ligado && (<>
       <p class="text-caption mt-1">
         Registro manual. Os valores abaixo são proposta e ainda não cobram ninguém.
       </p>
+      </>)}
       {erro ? <div class="mt-3"><Aviso>{erro}</Aviso></div> : null}
       {ok ? <div class="mt-3"><Ok>{ok}</Ok></div> : null}
 
       <div class="card mt-3">
+        {!tlp?.ligado && (<>
         <p class="text-label">Proposta, sem cobrança</p>
         <ul class="mt-2 grid gap-2 text-body">
           <li>Plano pago: {formatBRL(proposta.planoMensal)} por mês, ou {formatBRL(proposta.planoAnualPorMes)} por mês no anual. Inclui 2 acessos: você e um borracheiro.</li>
           <li>Mês avulso: {formatBRL(proposta.mesAvulso)} por 30 dias.</li>
           <li>Acesso extra: {formatBRL(proposta.usuarioExtraPorMes)} por mês.</li>
         </ul>
+        </>)}
         <p class="text-caption mt-3">
           Acessos com e-mail: {plano.usuarios.contas} de {plano.limiteUsuarios}.
           {plano.usuariosExtras ? ` Extras registrados: ${plano.usuariosExtras}.` : ""}
         </p>
       </div>
 
+<AssinarThelinkpays estado={tlp} />
+      {!tlp?.ligado && (<>
       <div class="mt-3 grid gap-2">
         <button type="button" class="btn-primary" disabled={enviando !== ""} onClick={() => acao("pago", "Plano pago registrado. Nada foi cobrado.")}>
           {enviando === "pago" ? "Registrando…" : "Registrar plano pago"}
@@ -87,7 +95,7 @@ export function PlanoPainel() {
           </button>
         ) : null}
       </div>
-
+      </>)}
       <h3 class="text-heading mt-6">Novo acesso ao painel</h3>
       <p class="text-caption mt-1">No grátis cabe 1. No pago cabem 2, mais os extras registrados.</p>
       <div class="mt-3">

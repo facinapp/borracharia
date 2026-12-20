@@ -3,6 +3,9 @@ import { App } from "./app";
 import { Agendar } from "./public/agendar";
 import { Landing } from "./public/landing";
 import "./styles.css";
+import { voltarDoThelinkpays } from "./components/assinar-thelinkpays";
+
+void voltarDoThelinkpays();
 
 /**
  * Superfícies:
