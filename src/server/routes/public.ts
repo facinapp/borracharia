@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { query, get } from "../db.ts";
 import { addMinutes, findConflicts, toMinutes, type Busy } from "../scheduling.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { buildWhatsAppLink, confirmMessage } from "../lib/whatsapp.ts";
 import { digitsOnly } from "../../shared/format.ts";
 import { getSettings, horarioDoDia, isFolgaMechanic } from "../lib/settings.ts";

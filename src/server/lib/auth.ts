@@ -2,7 +2,7 @@
  * Auth do dono — PIN + Cloudflare Access + modo piloto (mesmo padrão facin).
  */
 import { get, run } from "../db.ts";
-import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin } from "./owner-crypto.ts";
+import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin } from "../core/cripto.ts";
 import { verifyAccessRequest } from "./access.ts";
 import { tenantId } from "./tenancy.ts";
 
