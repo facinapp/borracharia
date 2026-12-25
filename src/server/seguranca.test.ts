@@ -17,6 +17,17 @@ function proximoDiaUtil(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+/** N-ésimo dia aberto a partir de amanhã (0 = o primeiro). */
+function diaAberto(n: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  for (let k = 0; ; d.setDate(d.getDate() + 1)) {
+    if (d.getDay() === 0) continue;
+    if (k++ === n) break;
+  }
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db, sqlite } = makeTestDb();
   const app = createApp();
@@ -390,15 +401,16 @@ test("público: borracharia que não existe dá 404 sem criar linhas; agendar te
   const loja = await criarBorracharia(req, "Borracharia Spam");
   const ids = await primeiros(req, loja.tenant);
   const ip = { "cf-connecting-ip": "203.0.113.77" };
+  // 30 pedidos válidos por hora do mesmo IP passam (LIMITE_PUBLICO); o 31º é 429.
   const pedidos = [];
-  for (let i = 0; i < 11; i++) {
+  for (let i = 0; i < 31; i++) {
     pedidos.push(await req("POST", `/api/public/agendamentos?tenant=${loja.tenant}`, {
-      nome: "Spam", telefone: `(81) 95555-00${String(i).padStart(2, "0")}`, placa: `SPM${i % 10}A${i % 10}${i % 10}`,
-      servico_ids: [ids.servico], data: proximoDiaUtil(), horario: `${String(8 + Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`,
+      nome: "Spam", telefone: `(81) 95555-00${String(i).padStart(2, "0")}`, placa: `SPM${i % 10}A${Math.floor(i / 10)}${i % 10}`,
+      servico_ids: [ids.servico], data: diaAberto(Math.floor(i / 8)), horario: `${String(8 + (i % 8)).padStart(2, "0")}:00`,
     }, ip));
   }
-  assert.equal(pedidos[10].status, 429, JSON.stringify(pedidos.map((p) => p.status)));
-  assert.ok(pedidos.slice(0, 10).every((p) => p.status !== 429));
+  assert.equal(pedidos[30].status, 429, JSON.stringify(pedidos.map((p) => p.status)));
+  assert.ok(pedidos.slice(0, 30).every((p) => p.status === 201), JSON.stringify(pedidos.map((p) => p.status)));
   // Outro IP segue agendando (sem teto global que trave a loja).
   const outro = await agendar(req, loja.tenant, ids, { horario: "16:00", telefone: "(81) 94444-0000", placa: "OUT9Z99" });
   assert.notEqual(outro.status, 429);
