@@ -10,8 +10,6 @@ npm test
 npm run build
 ```
 
-O `wrangler.toml` usa placeholders `PREENCHER_APOS_D1` e `PREENCHER_APOS_ACCESS` — o orquestrador preenche depois do PR.
-
 ## Plano pago pelo thelinkpays
 
 O plano pago deste app é vendido como assinatura no [thelinkpays](https://thelinkpays.com).
@@ -25,3 +23,32 @@ confere o plano e libera o pago.
   Studio do thelinkpays, em Apps, e aparece uma vez só.
 - Sem a chave, o app segue como antes (ativação manual pelo suporte).
 - Publicação: cada merge no branch principal publica pelo Workers Builds.
+
+## Segurança
+
+O que o app garante hoje:
+
+- Rotas do dono só com o token assinado pelo segredo da própria
+  borracharia (`owner_auth.jwt_secret`). Não há modo aberto, Cloudflare
+  Access nem PIN global (`FACIN_OWNER_PIN`/`FACIN_JWT_SECRET` saíram).
+- `/api/owner/setup` só cria o primeiro PIN do piloto `default` numa
+  instalação nova; uma borracharia cadastrada cria o PIN logada na conta.
+- Login com Google conferido no Google (`GOOGLE_CLIENT_ID`); sem ele, 503.
+- Limite de tentativas: PIN (5 por borracharia, 20 por IP em 15 min),
+  senha (5 por e-mail) e cadastro (5 por IP por hora). PIN e senha em
+  PBKDF2; o hash antigo é refeito no próximo login certo.
+- O plano pago só vem do thelinkpays ou do suporte (`/api/suporte/plano`,
+  com o segredo `FACIN_SUPORTE_TOKEN`). O dono não marca o pago.
+- Cliente e borracheiro vindos do corpo do pedido são conferidos contra a
+  borracharia; todo JOIN filtra `tenant_id`. A agenda pública não mostra o
+  nome de outro cliente.
+- Pix, WhatsApp e nome são os de cada borracharia (Ajustes). As variáveis
+  `FACIN_PIX_*`, `FACIN_WHATSAPP` e `FACIN_SHOP_NAME` só valem para o piloto.
+- Número da OS de um contador único e atômico, sem repetir.
+- Troca de endereço uma vez só, antes do plano pago, levando todas as tabelas.
+- O núcleo comum fica em `src/server/core/` (igual nos 20 apps; não editar aqui).
+
+Banco existente: aplicar `src/server/migrations/002-seguranca.sql` (uma
+instrução por vez, `wrangler d1 execute db-borracharia --remote --command "..."`)
+antes de publicar esta versão.
+
