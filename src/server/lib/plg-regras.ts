@@ -25,8 +25,11 @@ export const TEXTO_RECURSO_PAGO =
 
 export const TEXTO_BLOQUEIO =
   "Este mês já abriu os 30 atendimentos e a carência de 72 horas terminou. " +
-  "Atendimento já aberto segue até o caixa. Para abrir outro no painel, registre o plano pago. " +
-  "A página de horário continua recebendo agendamento.";
+  "Atendimento já aberto segue até o caixa. Para abrir outro no painel ou receber agendamento pela página de horário, registre o plano pago.";
+
+/** O que o cliente vê na página de horário quando a borracharia passou do teto do grátis. */
+export const TEXTO_AGENDA_PAUSADA =
+  "A agenda online desta borracharia está pausada neste mês. Fale com ela pelo WhatsApp para marcar.";
 
 const MESES = [
   "janeiro", "fevereiro", "março", "abril", "maio", "junho",
@@ -253,7 +256,7 @@ export function avaliarPlano(entrada: {
       emCarencia: false,
       carenciaAte: entrada.plano.carenciaAte || null,
       bloqueiaNovaAbertura: true,
-      faixa: `Os ${teto} atendimentos de ${mesRotulo} foram abertos e a carência de 72 horas terminou. Os já abertos seguem até o caixa. A página de horário continua no ar.`,
+      faixa: `Os ${teto} atendimentos de ${mesRotulo} foram abertos e a carência de 72 horas terminou. Os já abertos seguem até o caixa. A página de horário não recebe novos agendamentos até o plano pago.`,
     },
     carenciaNova: null,
   };

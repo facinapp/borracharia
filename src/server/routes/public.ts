@@ -8,7 +8,8 @@
  * Borracharia que não existe (sem linha em `tenants` e não é o piloto
  * `default`) responde 404 antes de ler plano ou uso, para nenhuma visita com
  * `?tenant=` qualquer criar linhas soltas. Agendar tem limite por IP em
- * cada borracharia (core/limite.ts, LIMITE_PUBLICO: 10 por hora).
+ * cada borracharia (core/limite.ts, LIMITE_PUBLICO: 30 por hora, contados
+ * só quando o pedido é válido e vai ser gravado) e para no teto do grátis.
  */
 import { Hono } from "hono";
 import { query, get } from "../db.ts";
@@ -23,6 +24,7 @@ import { createOrder } from "../lib/create-order.ts";
 import { calcularSinal } from "../lib/retencao.ts";
 import { carregarOrderFila, gerarFilaParaOrder } from "../lib/lembretes.ts";
 import { situacaoDoTenant } from "../lib/plg.ts";
+import { TEXTO_AGENDA_PAUSADA } from "../lib/plg-regras.ts";
 
 type Env = {
   Bindings: {
@@ -174,10 +176,12 @@ export function registerPublicRoutes(app: Hono<Env>): void {
 
   app.post("/api/public/agendamentos", async (c) => {
     const tenant = tenantId(c);
-    // Por IP em cada borracharia. Sem teto global por loja: isso deixaria
-    // qualquer um de fora travar a agenda de uma borracharia.
-    const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
-    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+    // Teto do grátis: passados os atendimentos do mês e a carência, a agenda
+    // pública também para (antes, só o painel parava, e um anônimo gastava
+    // a cota da borracharia pelo link).
+    if ((await situacaoDoTenant(tenant)).bloqueiaNovaAbertura) {
+      return c.json({ error: TEXTO_AGENDA_PAUSADA }, 403);
+    }
     let body: Record<string, unknown>;
     try {
       body = await c.req.json();
@@ -232,9 +236,16 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       sinal_valor: sinalValorCfg,
       sinal_status: sinalStatus,
       sinal_pix: sinalPix ?? "",
+      // Conta no limite por IP desta borracharia só o pedido que vai ser
+      // gravado: erro de formulário e horário ocupado não pesam. Sem teto
+      // global por loja: isso deixaria qualquer um de fora travar a agenda.
+      antesDeGravar: async () => {
+        const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+        return espera > 0 ? { status: 429, error: mensagemBloqueio(espera) } : null;
+      },
     });
     if (!result.ok) {
-      return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status as 400 | 409);
+      return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status as 400 | 409 | 429);
     }
     const order = result.order as Record<string, unknown>;
     const services = await query<{ name: string }>(
@@ -277,8 +288,24 @@ export function registerPublicRoutes(app: Hono<Env>): void {
         )
       : "";
 
+    // Só o que o cliente precisa ver da própria OS (o `id` é o número interno
+    // que o painel usa). Sem `client_id` nem
+    // `vehicle_id`: eles diziam se o telefone ou a placa já eram clientes.
+    const resposta = {
+      id: order.id,
+      identifier: order.identifier,
+      status: order.status,
+      scheduled_date: order.scheduled_date,
+      start_time: order.start_time,
+      end_time: order.end_time,
+      total_price: order.total_price,
+      sinal_valor: order.sinal_valor,
+      sinal_status: order.sinal_status,
+      mechanic_name: order.mechanic_name,
+      plate: order.plate,
+    };
     return c.json({
-      order,
+      order: resposta,
       pix,
       whatsapp,
       shop: nomeLoja,

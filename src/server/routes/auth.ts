@@ -64,6 +64,9 @@ async function estadoDoEndereco(slug: string): Promise<EstadoEndereco> {
     "SELECT tenant_id FROM tenants WHERE tenant_id = ? OR slug_antigo = ? LIMIT 1", [slug, slug],
   );
   if (dono) return "em_uso";
+  // Plano pago registrado para um endereço (à mão, pelo suporte, ou pelo
+  // thelinkpays antes da loja existir): nunca é apagado por um cadastro.
+  if (await get("SELECT 1 AS x FROM tenant_plano WHERE tenant_id = ? AND plano = 'pago' LIMIT 1", [slug])) return "em_uso";
   for (const tabela of TABELAS_DO_TENANT) {
     if (TABELAS_SOLTAS.includes(tabela)) continue;
     if (await get(`SELECT 1 AS x FROM ${tabela} WHERE tenant_id = ? LIMIT 1`, [slug])) return "em_uso";
@@ -180,10 +183,17 @@ authRoutes.post("/api/auth/google", async (c) => {
   // nem é ligado pelo Google: o cadastro não confirma e-mail, então quem
   // cadastrou o e-mail de outra pessoa com senha não pode receber a conta
   // Google dela (nem ela cair na loja dele).
-  const porSub = await get<{ tenant_id: string; papel: string }>(
-    "SELECT tenant_id, papel FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
+  const porSub = await get<{ tenant_id: string; papel: string; email: string }>(
+    "SELECT tenant_id, papel, email FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
   );
   if (porSub) {
+    // O código antigo gravava o `google_sub` de um token sem assinatura em
+    // qualquer conta: quem plantou o próprio id na conta de outra pessoa
+    // entraria nela com a conta Google verdadeira dele. Só entra se o e-mail
+    // confirmado pelo Google é o e-mail da conta.
+    if (String(porSub.email ?? "").trim().toLowerCase() !== String(claims.email ?? "").trim().toLowerCase()) {
+      return c.json({ error: "Esta conta Google não confere com o e-mail da conta. Entre com e-mail e senha ou fale com o suporte." }, 409);
+    }
     const papel: Papel = porSub.papel === "equipe" ? "equipe" : "dono";
     return c.json({ ok: true, token: await issueToken(porSub.tenant_id, papel), tenant: porSub.tenant_id, papel });
   }

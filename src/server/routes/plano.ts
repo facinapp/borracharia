@@ -6,7 +6,9 @@ import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { hashPin } from "../core/cripto.ts";
-import { emitirToken, trocarSegredo } from "../lib/auth.ts";
+import { emitirToken, trocarSegredo, segredoConfere, definirAcessoPeloSuporte } from "../lib/auth.ts";
+import { LIMITE_CADASTRO, tentar, mensagemBloqueio } from "../core/limite.ts";
+import { DEFAULT_TENANT } from "../lib/tenancy.ts";
 import {
   contarContas,
   exigirRecursoPago,
@@ -55,15 +57,6 @@ planoRoutes.get("/api/owner/plano", async (c) => {
   return c.json({ ...situacao, usuarios: { usados: Math.max(contas, 1), contas, limite: situacao.limiteUsuarios, extras: situacao.usuariosExtras } });
 });
 
-/** Comparação em tempo constante para o segredo do suporte. */
-function segredoConfere(esperado: string, recebido: string): boolean {
-  const a = new TextEncoder().encode(esperado);
-  const b = new TextEncoder().encode(recebido);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
-  return diff === 0;
-}
-
 /**
  * Registro manual do plano pelo suporte do facin (nunca pelo dono: o
  * POST /api/owner/plano responde 403, ver routes/thelinkpays.ts).
@@ -96,6 +89,34 @@ planoRoutes.post("/api/suporte/plano", async (c) => {
   });
 });
 
+/**
+ * O suporte cria ou troca o PIN do dono de uma borracharia: o piloto
+ * `default`, uma loja antiga que ficou sem entrar depois do deploy (tinha
+ * dados e nenhum acesso), ou quem esqueceu o PIN e a senha. Mesmo segredo e
+ * header de /api/suporte/plano; sem o segredo no Worker, 404. Troca o
+ * `jwt_secret`: todo token antigo da borracharia para de valer.
+ *   curl -X POST "https://<worker>/api/suporte/acesso?tenant=<slug>" \
+ *     -H "x-facin-suporte: $FACIN_SUPORTE_TOKEN" -H "content-type: application/json" \
+ *     -d '{"pin":"<6 a 8 dígitos>"}'
+ */
+planoRoutes.post("/api/suporte/acesso", async (c) => {
+  const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+  const esperado = typeof segredo === "string" ? segredo : "";
+  if (!esperado) return c.json({ error: "Não encontrado." }, 404);
+  if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
+    return c.json({ error: "Acesso do suporte inválido." }, 401);
+  }
+  const tenant = tenantId(c as never);
+  if (tenant !== DEFAULT_TENANT) {
+    const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+    if (!existe) return c.json({ error: "Borracharia não encontrada." }, 404);
+  }
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await definirAcessoPeloSuporte(tenant, String(body?.pin ?? ""));
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+  return c.json({ ok: true, tenant });
+});
+
 planoRoutes.get("/api/owner/usuarios", async (c) => {
   const tenant = tenantId(c);
   const situacao = await situacaoDoTenant(tenant);
@@ -113,14 +134,16 @@ planoRoutes.get("/api/owner/usuarios", async (c) => {
 
 planoRoutes.post("/api/owner/usuarios", async (c) => {
   const tenant = tenantId(c);
+  // O 409 de e-mail repetido vale para e-mail de qualquer borracharia: com
+  // limite, não serve para listar quem tem conta.
+  const espera = await tentar([[`usuarios:${tenant}`, LIMITE_CADASTRO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const situacao = await situacaoDoTenant(tenant);
+  const textoLimite = situacao.pagoAtivo
+    ? "Os acessos inclusos já estão em uso. Para um acesso extra, fale com o suporte."
+    : "O plano grátis tem 1 acesso ao painel. O plano pago inclui 2: você e um borracheiro. Ainda não há cobrança.";
   const contas = await contarContas(tenant);
-  if (!podeAbrirAcesso(contas, situacao.limiteUsuarios)) {
-    const texto = situacao.pagoAtivo
-      ? "Os acessos inclusos já estão em uso. Para um acesso extra, fale com o suporte."
-      : "O plano grátis tem 1 acesso ao painel. O plano pago inclui 2: você e um borracheiro. Ainda não há cobrança.";
-    return c.json({ error: texto }, 403);
-  }
+  if (!podeAbrirAcesso(contas, situacao.limiteUsuarios)) return c.json({ error: textoLimite }, 403);
   const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string } | null;
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
@@ -130,10 +153,23 @@ planoRoutes.post("/api/owner/usuarios", async (c) => {
   if (nome.length < 2) return c.json({ error: "Informe o nome de quem vai acessar." }, 400);
   const dupe = await get("SELECT email FROM tenant_contas WHERE email = ?", [email]);
   if (dupe) return c.json({ error: "Este e-mail já tem acesso." }, 409);
-  await run(
-    "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub, papel) VALUES (?, ?, ?, ?, '', 'equipe')",
-    [tenant, email, nome, await hashPin(senha)],
-  );
+  // Confere o limite e grava numa instrução só: vários pedidos ao mesmo
+  // tempo não passam do limite de acessos (antes, 6 em paralelo criavam 6).
+  let res: { changes?: number };
+  try {
+    res = await run(
+      `INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub, papel)
+       SELECT ?, ?, ?, ?, '', 'equipe'
+       WHERE (SELECT COUNT(*) FROM tenant_contas WHERE tenant_id = ?) < ?`,
+      [tenant, email, nome, await hashPin(senha), tenant, situacao.limiteUsuarios],
+    );
+  } catch (err) {
+    if (/UNIQUE|constraint/i.test(String((err as Error)?.message ?? err))) {
+      return c.json({ error: "Este e-mail já tem acesso." }, 409);
+    }
+    throw err;
+  }
+  if (!Number(res.changes)) return c.json({ error: textoLimite }, 403);
   return c.json({ ok: true }, 201);
 });
 

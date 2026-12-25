@@ -19,10 +19,10 @@
  * DELETE /api/orders/:id/pecas/:part_id — devolve ao estoque
  * CRUD /api/clients, /api/vehicles, /api/parts, /api/services, /api/mechanics
  */
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import { requireOwner, setupOwnerPin, loginOwnerPin, ownerHasPin, trocarPinDoDono, isValidPinNovo } from "../lib/auth.ts";
 import {
   LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
@@ -113,6 +113,9 @@ async function doTenant(table: "clients" | "mechanics", id: unknown, tenant: str
   return row !== null;
 }
 
+/** Tabelas do schema que têm `updated_at`. */
+const COM_UPDATED_AT = new Set(["orders", "clients", "vehicles", "parts"]);
+
 /** Atualiza campos de uma tabela com whitelist — nunca muda tenant_id. */
 async function patchRow(
   table: string,
@@ -127,44 +130,63 @@ async function patchRow(
     if (body[key] !== undefined) { sets.push(`${key} = ?`); params.push(body[key]); }
   }
   if (sets.length === 0) return false;
-  sets.push("updated_at = datetime('now')");
+  // `services` e `mechanics` não têm a coluna (antes: 500 ao editar).
+  if (COM_UPDATED_AT.has(table)) sets.push("updated_at = datetime('now')");
   await run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ? AND tenant_id = ?`, [...params, id, tenant]);
   return true;
 }
 
 export function registerOwnerRoutes(app: Hono<Env>): void {
-  // Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
-  // instalação nova. Uma borracharia cadastrada só cria o PIN já logada na
-  // conta, e nunca por cima de um PIN existente.
+  // Criar ou trocar o PIN, logado como DONO: pede o PIN atual ou a senha da
+  // conta (o palpite conta no mesmo limite do login por PIN). A equipe nunca
+  // cria nem troca o PIN do dono.
+  async function trocarPin(c: Context) {
+    const tenant = tenantId(c);
+    const logado = await requireOwner(c as never);
+    if (!logado) return c.json({ error: "Login necessário." }, 401);
+    if (logado.papel !== "dono") return c.json({ error: "Só o dono da borracharia cria ou troca o PIN." }, 403);
+    let body: Record<string, unknown>;
+    try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos." }, 400); }
+    const pinNovo = String(body.pin_novo ?? body.pin ?? "");
+    if (!isValidPinNovo(pinNovo)) return c.json({ error: "PIN inválido. Use de 6 a 8 dígitos." }, 400);
+    const chaveConta = `pin:${tenant}`;
+    const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+    const result = await trocarPinDoDono(tenant, {
+      pin_novo: pinNovo,
+      pin_atual: typeof body.pin_atual === "string" ? body.pin_atual : "",
+      senha: typeof body.senha === "string" ? body.senha : "",
+    });
+    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+    await limparTentativas(chaveConta);
+    return c.json({ ok: true, token: result.token, tenant });
+  }
+
+  app.post("/api/owner/pin", (c) => trocarPin(c));
+
+  // Sem token, o setup só cria o primeiro PIN do piloto (`default`), e só com
+  // o segredo do suporte (header x-facin-suporte). Sem ele, 404. Com o token
+  // do dono, é a mesma criação/troca de /api/owner/pin.
   app.post("/api/owner/setup", async (c) => {
+    if (c.req.header("authorization")) return trocarPin(c);
     const tenant = tenantId(c);
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos." }, 400); }
-    const pin = String(body.pin ?? "");
-    const logado = await requireOwner(c as never);
-    if (logado) {
-      if (logado.papel !== "dono") return c.json({ error: "Só o dono da borracharia cria o PIN." }, 403);
-      const result = await criarPinDaConta(tenant, pin);
-      if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
-      return c.json({ ok: true });
-    }
-    if (await ownerHasPin(c, tenant)) {
-      return c.json({ error: "PIN já criado para esta borracharia — entre com o PIN." }, 409);
-    }
-    const result = await setupOwnerPin(c, tenant, pin);
-    if (!result.ok) {
-      if (result.status === 409) return c.json({ error: "Entre com a conta da borracharia para criar o PIN." }, 401);
-      return c.json({ error: result.error }, result.status ?? 400);
-    }
+    const result = await setupOwnerPin(c as never, tenant, String(body.pin ?? ""));
+    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
     return c.json({ ok: true });
   });
 
   // Login por PIN: 5 tentativas por borracharia ou 20 por IP em 15 min
-  // bloqueiam; cada bloqueio seguido dobra (até 24 h).
+  // bloqueiam (e no máximo 20 por dia por borracharia, 100 por IP). Quem
+  // ainda tem PIN de 4 dígitos continua entrando; PIN novo tem 6 a 8.
   app.post("/api/owner/login", async (c) => {
     const tenant = tenantId(c);
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos." }, 400); }
+    // Sem PIN não há o que adivinhar: responde sem criar linha de tentativa
+    // (antes, cada ?tenant= inventado deixava uma linha em tentativas_login).
+    if (!(await ownerHasPin(c, tenant))) return c.json({ error: "Nenhum PIN criado para esta borracharia." }, 401);
     // Conta a tentativa ANTES de conferir: uma rajada em paralelo não passa.
     const chaveConta = `pin:${tenant}`;
     const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
@@ -182,6 +204,9 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
 
   app.get("/api/owner/resumo", async (c) => {
     const tenant = tenantId(c);
+    // A equipe vê a fila do dia, não o dinheiro (como em /api/owner/caixa).
+    const quem = await requireOwner(c as never);
+    const dono = quem?.papel === "dono";
     const date = c.req.query("data") || todayISO();
     const orders = await listOrders(tenant, date);
     const abertas = orders.filter((o) => ["agendado", "em_execucao", "aguardando_peca"].includes(String(o.status)));
@@ -196,10 +221,10 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     );
     return c.json({
       data: date,
-      total_dia: totalDia,
+      ...(dono ? { total_dia: totalDia } : {}),
       abertas: abertas.length,
       proximas: abertas.slice(0, 10),
-      caixa: summarizeCaixa(entregues),
+      ...(dono ? { caixa: summarizeCaixa(entregues) } : {}),
     });
   });
 

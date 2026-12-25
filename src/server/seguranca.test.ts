@@ -5,6 +5,7 @@ import { makeTestDb } from "./test-db.ts";
 import { bindDatabase } from "./db.ts";
 import { nextOrderIdentifier } from "./lib/identifiers.ts";
 import { celulaCsv } from "./routes/plano.ts";
+import { hashPin } from "./core/cripto.ts";
 
 // Proteções antes da venda no thelinkpays: um estranho que se cadastra nunca
 // alcança os dados de outra borracharia. Aqui o pedido vai SEM o token
@@ -71,6 +72,15 @@ function agendar(req: Req, tenant: string, ids: { servico: number; mecanico: num
   });
 }
 
+/** PIN do piloto gravado direto no banco (como o suporte ou o código antigo deixaram). */
+async function pinDoPiloto(sqlite: ReturnType<typeof setup>["sqlite"], pin: string) {
+  sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES ('default', ?, 'segredo-piloto')").run(await hashPin(pin));
+}
+
+function contarLinhas(sqlite: ReturnType<typeof setup>["sqlite"], tabela: string): number {
+  return (sqlite.prepare(`SELECT COUNT(*) AS n FROM ${tabela}`).get() as { n: number }).n;
+}
+
 function jwtSemAssinatura(payload: Record<string, unknown>): string {
   const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
   return `${b64({ alg: "none", typ: "JWT" })}.${b64(payload)}.`;
@@ -100,20 +110,68 @@ test("setup: PIN de outra borracharia dá 404; borracharia cadastrada sem token 
   const naoExiste = await req("POST", "/api/owner/setup", { pin: "1234" }, { "x-facin-tenant": "borracharia-alheia" });
   assert.equal(naoExiste.status, 404);
   const vitima = await criarBorracharia(req, "Borracharia Alvo");
-  const ataque = await req("POST", "/api/owner/setup", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
-  assert.equal(ataque.status, 401);
+  const ataque = await req("POST", "/api/owner/setup", { pin: "123456" }, { "x-facin-tenant": vitima.tenant });
+  assert.equal(ataque.status, 404);
   const row = sqlite.prepare("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?").get(vitima.tenant) as { pin_hash: string };
   assert.equal(row.pin_hash, "", "o PIN da borracharia foi criado sem login");
   const login = await req("POST", "/api/owner/login", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
   assert.equal(login.status, 401);
   // Com outra conta já criada, o piloto `default` também não cria PIN sem token.
-  const piloto = await req("POST", "/api/owner/setup", { pin: "1234" });
+  const piloto = await req("POST", "/api/owner/setup", { pin: "123456" });
   assert.equal(piloto.status, 404);
-  // Logado na própria conta, o dono cria o PIN dele.
-  const proprio = await req("POST", "/api/owner/setup", { pin: "4321" }, vitima.auth);
-  assert.equal(proprio.status, 200);
-  const deNovo = await req("POST", "/api/owner/setup", { pin: "9999" }, vitima.auth);
-  assert.equal(deNovo.status, 409);
+  // Logado na própria conta, o dono cria o PIN dele (com a senha da conta).
+  const proprio = await req("POST", "/api/owner/setup", { pin: "432100", senha: "senha123" }, vitima.auth);
+  assert.equal(proprio.status, 200, JSON.stringify(proprio.body));
+});
+
+test("setup: piloto `default` num banco sem nenhum acesso não é do primeiro anônimo", async () => {
+  const { req, sqlite } = setup();
+  assert.equal(contarLinhas(sqlite, "owner_auth"), 0);
+  const anonimo = await req("POST", "/api/owner/setup", { pin: "123456" });
+  assert.equal(anonimo.status, 404);
+  const paralelo = await Promise.all(Array.from({ length: 5 }, () => req("POST", "/api/owner/setup", { pin: "654321" })));
+  assert.ok(paralelo.every((r) => r.status === 404));
+  assert.equal(contarLinhas(sqlite, "owner_auth"), 0, "o setup anônimo criou o PIN do piloto");
+  // Com o segredo do suporte, cria (e só uma vez).
+  const suporte = setup({ FACIN_SUPORTE_TOKEN: "segredo-do-suporte-bem-longo" });
+  const comSegredo = await suporte.req("POST", "/api/owner/setup", { pin: "123456" }, { "x-facin-suporte": "segredo-do-suporte-bem-longo" });
+  assert.equal(comSegredo.status, 200);
+  const semSegredo = await suporte.req("POST", "/api/owner/setup", { pin: "123456" });
+  assert.equal(semSegredo.status, 404);
+});
+
+test("PIN: novo tem 6 a 8 dígitos e pede o PIN atual ou a senha; equipe nunca mexe; troca derruba tokens", async () => {
+  const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: "segredo-do-suporte" });
+  const loja = await criarBorracharia(req, "Borracharia do PIN");
+  // Token sozinho (roubado, 24 h) não cria PIN que dura para sempre.
+  assert.equal((await req("POST", "/api/owner/pin", { pin_novo: "135790" }, loja.auth)).status, 403);
+  assert.equal((await req("POST", "/api/owner/pin", { pin_novo: "1357", senha: "senha123" }, loja.auth)).status, 400);
+  assert.equal((await req("POST", "/api/owner/pin", { pin_novo: "135790", senha: "errada99" }, loja.auth)).status, 403);
+  const criou = await req("POST", "/api/owner/pin", { pin_novo: "135790", senha: "senha123" }, loja.auth);
+  assert.equal(criou.status, 200, JSON.stringify(criou.body));
+  assert.ok(criou.body.token);
+  // O token anterior morreu com a troca do segredo.
+  assert.equal((await req("GET", "/api/clients", undefined, loja.auth)).status, 401);
+  const auth = { authorization: `Bearer ${criou.body.token}`, "x-facin-tenant": loja.tenant };
+  assert.equal((await req("GET", "/api/clients", undefined, auth)).status, 200);
+  // Trocar um PIN existente: com o PIN atual errado não; com o certo, sim.
+  assert.equal((await req("POST", "/api/owner/pin", { pin_novo: "24681012", pin_atual: "000000" }, auth)).status, 403);
+  const trocou = await req("POST", "/api/owner/pin", { pin_novo: "24681012", pin_atual: "135790" }, auth);
+  assert.equal(trocou.status, 200);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "135790" }, { "x-facin-tenant": loja.tenant })).status, 401);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "24681012" }, { "x-facin-tenant": loja.tenant })).status, 200);
+  // Equipe: nem com a senha da própria conta.
+  const dono = { authorization: `Bearer ${trocou.body.token}`, "x-facin-tenant": loja.tenant };
+  assert.equal((await req("POST", `/api/suporte/plano?tenant=${loja.tenant}`, { acao: "pago" }, { "x-facin-suporte": "segredo-do-suporte" })).status, 200);
+  const novo = await req("POST", "/api/owner/usuarios", { email: "equipe-pin@b.test", senha: "senha123", nome: "Borracheiro" }, dono);
+  assert.equal(novo.status, 201, JSON.stringify(novo.body));
+  const entrou = await req("POST", "/api/auth/login", { email: "equipe-pin@b.test", senha: "senha123" });
+  const equipe = { authorization: `Bearer ${entrou.body.token}`, "x-facin-tenant": loja.tenant };
+  assert.equal((await req("POST", "/api/owner/pin", { pin_novo: "999999", senha: "senha123" }, equipe)).status, 403);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "999999", senha: "senha123" }, equipe)).status, 403);
+  // PIN antigo de 4 dígitos (de antes) continua entrando.
+  sqlite.prepare("UPDATE owner_auth SET pin_hash = ? WHERE tenant_id = ?").run(await hashPin("1234"), loja.tenant);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "1234" }, { "x-facin-tenant": loja.tenant })).status, 200);
 });
 
 test("guarda: sem token é 401 mesmo sem PIN; token de outra borracharia também", async () => {
@@ -132,8 +190,8 @@ test("guarda: sem token é 401 mesmo sem PIN; token de outra borracharia também
 });
 
 test("limite: 5 PINs errados bloqueiam o 6º, até o certo; senha e cadastro também", async () => {
-  const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  const { req, sqlite } = setup();
+  await pinDoPiloto(sqlite, "2468");
   for (let i = 0; i < 5; i++) {
     const r = await req("POST", "/api/owner/login", { pin: "1111" }, { "cf-connecting-ip": "203.0.113.9" });
     assert.equal(r.status, 401);
@@ -356,8 +414,8 @@ test("endereço: o antigo fica reservado depois da troca (cadastro e outra troca
 });
 
 test("limite: 30 PINs errados em paralelo deixam passar no máximo 5", async () => {
-  const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  const { req, sqlite } = setup();
+  await pinDoPiloto(sqlite, "2468");
   const respostas = await Promise.all(Array.from({ length: 30 }, (_, i) =>
     req("POST", "/api/owner/login", { pin: "1111" }, { "cf-connecting-ip": `203.0.113.${100 + i}` })));
   const passaram = respostas.filter((r) => r.status !== 429).length;
@@ -474,4 +532,130 @@ test("sem a migração: falha alto (sem login sem limite, sem ajustes trocados p
   const login = await req("POST", "/api/auth/login", { email: loja.email, senha: "errada99" });
   assert.notEqual(login.status, 401, "conferiu a senha sem o limite de tentativas");
   assert.notEqual((await req("POST", "/api/auth/login", { email: loja.email, senha: "senha123" })).status, 200);
+});
+
+// ── Rodada 3 da revisão ────────────────────────────────────────────────
+
+test("google: id plantado na conta de outra pessoa não entra (e-mail do Google diferente → 409)", async (t) => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: "cliente.apps.googleusercontent.com", iss: "accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), email: "atacante@gmail.com", sub: "sub-do-atacante", name: "Atacante",
+  }), { status: 200 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  const vitima = await criarBorracharia(req, "Borracharia Plantada");
+  // O código antigo gravava o sub de um token sem assinatura em qualquer conta.
+  sqlite.prepare("UPDATE tenant_contas SET google_sub = 'sub-do-atacante' WHERE email = ?").run(vitima.email);
+  const r = await req("POST", "/api/auth/google", { id_token: "token-verdadeiro-do-atacante" });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.token, undefined);
+  // Com o e-mail certo (maiúsculas não importam), entra.
+  sqlite.prepare("UPDATE tenant_contas SET email = 'ATACANTE@gmail.com' WHERE email = ?").run(vitima.email);
+  const proprio = await req("POST", "/api/auth/google", { id_token: "token-verdadeiro-do-atacante" });
+  assert.equal(proprio.status, 200, JSON.stringify(proprio.body));
+});
+
+test("público: erro de formulário e horário ocupado não contam no limite; dois pedidos no mesmo horário viram uma OS", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarBorracharia(req, "Borracharia Balcão");
+  const ids = await primeiros(req, loja.tenant);
+  const ip = { "cf-connecting-ip": "203.0.113.200" };
+  for (let i = 0; i < 40; i++) {
+    const r = await req("POST", `/api/public/agendamentos?tenant=${loja.tenant}`, { nome: "X", telefone: "1", placa: "?" }, ip);
+    assert.equal(r.status, 400);
+  }
+  const valido = await req("POST", `/api/public/agendamentos?tenant=${loja.tenant}`, {
+    nome: "Cliente Real", telefone: "(81) 98888-0001", placa: "REA1L00", servico_ids: [ids.servico],
+    mecanico_id: ids.mecanico, data: diaAberto(0), horario: "10:00",
+  }, ip);
+  assert.equal(valido.status, 201, "erros de formulário bloquearam o balcão");
+  assert.equal(valido.body.order.client_id, undefined);
+  assert.equal(valido.body.order.vehicle_id, undefined);
+
+  // Mesmo borracheiro, mesmo horário, ao mesmo tempo: só um ganha.
+  const mesmos = await Promise.all(Array.from({ length: 4 }, (_, i) =>
+    req("POST", `/api/public/agendamentos?tenant=${loja.tenant}`, {
+      nome: `Corrida ${i}`, telefone: `(81) 97777-000${i}`, placa: `COR${i}A0${i}`, servico_ids: [ids.servico],
+      mecanico_id: ids.mecanico, data: diaAberto(1), horario: "09:00",
+    }, { "cf-connecting-ip": `203.0.113.${210 + i}` })));
+  assert.equal(mesmos.filter((r) => r.status === 201).length, 1, JSON.stringify(mesmos.map((r) => r.status)));
+  assert.ok(mesmos.every((r) => r.status === 201 || r.status === 409));
+  const os = sqlite.prepare("SELECT COUNT(*) AS n FROM orders WHERE tenant_id = ? AND scheduled_date = ? AND mechanic_id = ?")
+    .get(loja.tenant, diaAberto(1), ids.mecanico) as { n: number };
+  assert.equal(os.n, 1);
+  const soltos = sqlite.prepare("SELECT COUNT(*) AS n FROM clients WHERE tenant_id = ? AND name LIKE 'Corrida%'").get(loja.tenant) as { n: number };
+  assert.equal(soltos.n, 1, "o pedido que perdeu deixou cliente solto");
+});
+
+test("equipe: resumo sem caixa; acessos em paralelo não passam do limite; 409 de e-mail tem limite", async () => {
+  const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: "segredo-do-suporte" });
+  const loja = await criarBorracharia(req, "Borracharia Limite");
+  await req("POST", `/api/suporte/plano?tenant=${loja.tenant}`, { acao: "pago" }, { "x-facin-suporte": "segredo-do-suporte" });
+  const varios = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+    req("POST", "/api/owner/usuarios", { email: `equipe${i}@limite.test`, senha: "senha123", nome: `Equipe ${i}` }, loja.auth)));
+  assert.equal(varios.filter((r) => r.status === 201).length, 1, JSON.stringify(varios.map((r) => r.status)));
+  assert.equal(contar(sqlite, "tenant_contas", loja.tenant), 2);
+
+  const quem = varios.findIndex((r) => r.status === 201);
+  const login = await req("POST", "/api/auth/login", { email: `equipe${quem}@limite.test`, senha: "senha123" });
+  const equipe = { authorization: `Bearer ${login.body.token}`, "x-facin-tenant": loja.tenant };
+  const resumo = await req("GET", "/api/owner/resumo", undefined, equipe);
+  assert.equal(resumo.status, 200);
+  assert.equal(resumo.body.caixa, undefined);
+  assert.equal(resumo.body.total_dia, undefined);
+  const doDono = await req("GET", "/api/owner/resumo", undefined, loja.auth);
+  assert.ok(doDono.body.caixa !== undefined && doDono.body.total_dia !== undefined);
+
+  const outra = await criarBorracharia(req, "Borracharia Curiosa");
+  const respostas = [];
+  for (let i = 0; i < 6; i++) {
+    respostas.push((await req("POST", "/api/owner/usuarios", { email: loja.email, senha: "senha123", nome: "Sonda" }, outra.auth)).status);
+  }
+  assert.equal(respostas[5], 429, JSON.stringify(respostas));
+});
+
+test("painel: editar serviço e borracheiro salva (antes 500 por updated_at)", async () => {
+  const { req } = setup();
+  const loja = await criarBorracharia(req, "Borracharia Edita");
+  const ids = await primeiros(req, loja.tenant);
+  const s = await req("PATCH", `/api/services/${ids.servico}`, { price: 55 }, loja.auth);
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  const m = await req("PATCH", `/api/mechanics/${ids.mecanico}`, { name: "Zé Pneu" }, loja.auth);
+  assert.equal(m.status, 200, JSON.stringify(m.body));
+});
+
+test("endereço: plano pago solto não é apagado por cadastro nem troca; login por PIN de loja inventada não cria linha", async () => {
+  const { req, sqlite } = setup();
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id, plano) VALUES ('pneus-pagos', 'pago')").run();
+  const r = await req("POST", "/api/auth/cadastro", { email: "novo@pagos.test", senha: "senha123", nome_borracharia: "Pneus Pagos" });
+  assert.equal(r.status, 201);
+  assert.notEqual(r.body.tenant, "pneus-pagos");
+  const auth = { authorization: `Bearer ${r.body.token}`, "x-facin-tenant": r.body.tenant };
+  assert.equal((await req("POST", "/api/auth/slug", { slug: "pneus-pagos" }, auth)).status, 409);
+  assert.equal(contar(sqlite, "tenant_plano", "pneus-pagos"), 1);
+
+  const antes = contarLinhas(sqlite, "tentativas_login");
+  for (let i = 0; i < 5; i++) {
+    await req("POST", "/api/owner/login", { pin: "123456" }, { "x-facin-tenant": `inventada-${i}` });
+  }
+  assert.equal(contarLinhas(sqlite, "tentativas_login"), antes);
+});
+
+test("suporte: cria ou troca o PIN de uma loja sem acesso, só com o segredo, e derruba os tokens", async () => {
+  const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: "segredo-do-suporte" });
+  const loja = await criarBorracharia(req, "Borracharia Trancada");
+  const suporte = { "x-facin-suporte": "segredo-do-suporte" };
+  assert.equal((await req("POST", `/api/suporte/acesso?tenant=${loja.tenant}`, { pin: "123456" }, { "x-facin-suporte": "chute" })).status, 401);
+  assert.equal((await req("POST", "/api/suporte/acesso?tenant=nao-existe", { pin: "123456" }, suporte)).status, 404);
+  assert.equal((await req("POST", `/api/suporte/acesso?tenant=${loja.tenant}`, { pin: "1234" }, suporte)).status, 400);
+  assert.equal((await req("POST", `/api/suporte/acesso?tenant=${loja.tenant}`, { pin: "123456" }, suporte)).status, 200);
+  assert.equal((await req("GET", "/api/clients", undefined, loja.auth)).status, 401);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "123456" }, { "x-facin-tenant": loja.tenant })).status, 200);
+  // Loja antiga com dados e sem owner_auth (migração criou a linha em tenants).
+  sqlite.prepare("INSERT INTO tenants (tenant_id, nome) VALUES ('loja-velha', '')").run();
+  assert.equal((await req("POST", "/api/suporte/acesso?tenant=loja-velha", { pin: "654321" }, suporte)).status, 200);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "654321" }, { "x-facin-tenant": "loja-velha" })).status, 200);
+  const desligado = setup();
+  assert.equal((await desligado.req("POST", "/api/suporte/acesso?tenant=default", { pin: "123456" }, { "x-facin-suporte": "" })).status, 404);
 });

@@ -47,6 +47,7 @@ const ABERTO = [
   "/api/owner/status",
   "/api/public/auth-config",
   "/api/suporte/plano",
+  "/api/suporte/acesso",
 ];
 
 export function createApp(): Hono<Env> {

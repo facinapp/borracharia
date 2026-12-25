@@ -271,17 +271,24 @@ test("guarda: com o token do dono, as rotas do dono respondem 200", async () => 
   assert.equal(parts.res.status, 200);
 });
 
-test("API: PIN setup uma vez e login; depois exige token", async () => {
+test("API: PIN do piloto só pelo suporte, uma vez, com 6 a 8 dígitos; depois exige token", async () => {
   const { req } = setup();
   const status0 = await req("/api/owner/status");
   assert.equal(status0.body.hasPin, false);
-  const setupPin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  // Sem o segredo do suporte, o setup anônimo do piloto não existe.
+  const anonimo = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "123456" }) });
+  assert.equal(anonimo.res.status, 404);
+  const errado = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "123456" }) }, { "x-facin-suporte": "outro" });
+  assert.equal(errado.res.status, 404);
+  const curto = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) }, SUPORTE);
+  assert.equal(curto.res.status, 400);
+  const setupPin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "123456" }) }, SUPORTE);
   assert.equal(setupPin.res.status, 200);
-  const again = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "5678" }) });
+  const again = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "567890" }) }, SUPORTE);
   assert.equal(again.res.status, 409);
-  const bad = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "0000" }) });
+  const bad = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "000000" }) });
   assert.equal(bad.res.status, 401);
-  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "123456" }) });
   assert.equal(login.res.status, 200);
   assert.ok(login.body.token);
   const denied = await req("/api/parts", undefined, SEM_TOKEN);
@@ -440,9 +447,9 @@ test("guarda: token da conta e do PIN abrem só a própria borracharia", async (
   const sem = await req("/api/owner/resumo", undefined, SEM_TOKEN);
   assert.equal(sem.res.status, 401);
 
-  const pin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "2468" }) });
+  const pin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "246810" }) }, SUPORTE);
   assert.equal(pin.res.status, 200);
-  const sessao = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "2468" }) });
+  const sessao = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "246810" }) });
   assert.equal(sessao.res.status, 200);
   const comPin = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${sessao.body.token}` });
   assert.equal(comPin.res.status, 200);

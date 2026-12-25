@@ -15,7 +15,7 @@
 --    (sem Ajustes, Pix, endereço, plano, caixa nem acessos). A conta mais
 --    antiga de cada borracharia fica 'dono'.
 --  - Toda loja antiga com dados e sem linha em `tenants` (setup de PIN ou modo
---    piloto de antes do cadastro) ganha a linha, para nenhum cadastro novo
+--    piloto de antes do cadastro, ou só com Ajustes salvos) ganha a linha, para nenhum cadastro novo
 --    ou troca de endereço pegar o endereço dela. Conferência ANTES, só leitura:
 --      SELECT tenant_id FROM owner_auth WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
 --  - O número da OS passa a vir de um contador único (`_meta.order_counter`),
@@ -33,3 +33,4 @@ INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT tenant_id, '', 
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT tenant_id, '', '' FROM tenant_contas WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT tenant_id, '', '' FROM clients WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT tenant_id, '', '' FROM orders WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
+INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT tenant_id, '', '' FROM configuracoes WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);

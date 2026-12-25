@@ -9,7 +9,7 @@ import { comoDono } from "./test-helpers.ts";
 import type { Database } from "./db.ts";
 import { contarAtendimentoAberto } from "./lib/plg.ts";
 import { PLG_MIGRATION_SQL } from "./lib/plg.ts";
-import { avaliarPlano, mesSaoPaulo, planoVazio, TEXTO_BLOQUEIO } from "./lib/plg-regras.ts";
+import { avaliarPlano, mesSaoPaulo, planoVazio, TEXTO_AGENDA_PAUSADA, TEXTO_BLOQUEIO } from "./lib/plg-regras.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -127,11 +127,13 @@ test("PLG: contador sobe na abertura, uma vez por OS, e o mês seguinte começa 
   assert.equal(dezembro.body.atendimentos, 1);
 });
 
-test("PLG: teto abre carência, o fim bloqueia o painel e não o caixa, a entrega nem a página pública", async () => {
+test("PLG: teto abre carência; o fim bloqueia o painel e a página pública, não o caixa nem a entrega", async () => {
   const { req, db } = setup();
   const primeira = await req("/api/public/agendamentos", { method: "POST", body: payload("ABC1D23", "09:00") });
   assert.equal(primeira.res.status, 201);
-  const id = primeira.body.order.id as number;
+  assert.equal(primeira.body.order.client_id, undefined, "a resposta pública não diz se o telefone já é cliente");
+  const lista = (await req("/api/orders")).body.orders as Array<{ id: number; identifier: string }>;
+  const id = lista.find((o) => o.identifier === primeira.body.order.identifier)!.id;
   const mes = (await req("/api/owner/plano")).body.mes as string;
   await db.run("UPDATE uso_mensal SET atendimentos = 30 WHERE tenant_id = 'default' AND mes = ?", [mes]);
 
@@ -160,10 +162,12 @@ test("PLG: teto abre carência, o fim bloqueia o painel e não o caixa, a entreg
   assert.equal((await req("/api/owner/caixa")).res.status, 200);
   const usoAntesDaPublica = (await req("/api/owner/plano")).body.atendimentos as number;
 
+  // A agenda pública também para no teto (antes: 201, e um anônimo gastava a cota).
   const publica = await req("/api/public/agendamentos", { method: "POST", body: payload("JKL4G89", "12:00") });
-  assert.equal(publica.res.status, 201);
+  assert.equal(publica.res.status, 403);
+  assert.equal(publica.body.error, TEXTO_AGENDA_PAUSADA);
   const usoDepois = (await req("/api/owner/plano")).body.atendimentos as number;
-  assert.equal(usoDepois, usoAntesDaPublica + 1);
+  assert.equal(usoDepois, usoAntesDaPublica);
 
   const pago = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, SUPORTE);
   assert.equal(pago.res.status, 200);
@@ -172,6 +176,8 @@ test("PLG: teto abre carência, o fim bloqueia o painel e não o caixa, a entreg
   const livre = await req("/api/orders", { method: "POST", body: payload("MNO5H12", "13:00") });
   assert.equal(livre.res.status, 201);
   assert.equal(livre.body.order.status, "agendado");
+  const publicaPaga = await req("/api/public/agendamentos", { method: "POST", body: payload("PQR6J34", "14:00") });
+  assert.equal(publicaPaga.res.status, 201);
 });
 
 test("PLG: tenant A não vê nem altera o uso do tenant B, e a marca some no pago", async () => {

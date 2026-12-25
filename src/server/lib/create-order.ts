@@ -25,6 +25,12 @@ export interface CreateOrderInput {
   sinal_pix?: string;
   sinal_valor?: number;
   sinal_status?: string;
+  /**
+   * Chamado depois de validar tudo (dados, serviços, horário livre) e antes de
+   * gravar. Devolve um erro para parar (ex.: limite da agenda pública), ou
+   * null para seguir. Assim erro de formulário e horário ocupado não contam.
+   */
+  antesDeGravar?: () => Promise<{ status: number; error: string } | null>;
 }
 
 export type CreateOrderResult =
@@ -129,6 +135,11 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
     }
   }
 
+  if (input.antesDeGravar) {
+    const parar = await input.antesDeGravar();
+    if (parar) return { ok: false, status: parar.status, error: parar.error };
+  }
+
   const phoneDigits = digitsOnly(input.telefone);
   const plate = normalizePlacaBR(input.placa);
 
@@ -138,6 +149,10 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
   );
   let clientId: number;
   let vehicleId: number;
+  // Linhas criadas aqui: se o horário for tomado por outro pedido no meio do
+  // caminho, saem de novo (não fica cliente ou veículo solto).
+  let clienteNovo = 0;
+  let veiculoNovo = 0;
   if (existingVehicle) {
     clientId = existingVehicle.client_id;
     vehicleId = existingVehicle.id;
@@ -155,12 +170,14 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
         [tenant, nome, (input.email ?? "").trim(), input.telefone.trim()],
       );
       clientId = Number(inserted.lastInsertRowid);
+      clienteNovo = clientId;
     }
     const v = await run(
       "INSERT INTO vehicles (tenant_id, client_id, brand, model, year, plate) VALUES (?, ?, ?, ?, ?, ?)",
       [tenant, clientId, (input.marca ?? "").trim(), (input.modelo ?? "").trim(), input.ano ?? null, plate],
     );
     vehicleId = Number(v.lastInsertRowid);
+    veiculoNovo = vehicleId;
   }
 
   const sinalValor = input.sinal_valor ?? calcularSinal(settings.sinal_tipo, settings.sinal_valor, totalPrice);
@@ -168,13 +185,27 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
   const sinalPix = input.sinal_pix ?? "";
 
   const identifier = await nextOrderIdentifier(tenant);
+  // Grava só se o borracheiro continua livre, na mesma instrução: dois
+  // pedidos ao mesmo tempo para o mesmo horário não viram duas OS (antes, a
+  // conferência acima e a gravação eram passos separados).
   const inserted = await run(
     `INSERT INTO orders (tenant_id, identifier, client_id, vehicle_id, mechanic_id, status,
        scheduled_date, start_time, end_time, total_price, notes, sinal_valor, sinal_status, sinal_pix)
-     VALUES (?, ?, ?, ?, ?, 'agendado', ?, ?, ?, ?, ?, ?, ?, ?)`,
+     SELECT ?, ?, ?, ?, ?, 'agendado', ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM orders
+       WHERE tenant_id = ? AND mechanic_id = ? AND scheduled_date = ? AND status != 'cancelado'
+         AND start_time < ? AND end_time > ?
+     )`,
     [tenant, identifier, clientId, vehicleId, mechanic.id, input.data, input.horario, endTime, totalPrice,
-      (input.notes ?? "").trim(), sinalValor, sinalStatus, sinalPix],
+      (input.notes ?? "").trim(), sinalValor, sinalStatus, sinalPix,
+      tenant, mechanic.id, input.data, endTime, input.horario],
   );
+  if (!Number(inserted.changes)) {
+    if (veiculoNovo) await run("DELETE FROM vehicles WHERE id = ? AND tenant_id = ?", [veiculoNovo, tenant]);
+    if (clienteNovo) await run("DELETE FROM clients WHERE id = ? AND tenant_id = ?", [clienteNovo, tenant]);
+    return { ok: false, status: 409, error: "Este horário acabou de ser ocupado. Escolha outro horário." };
+  }
   const orderId = Number(inserted.lastInsertRowid);
   for (const s of ordered) {
     await run(
