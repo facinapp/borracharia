@@ -33,7 +33,7 @@ function setup() {
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req, db };
+  return { req, db, sqlite };
 }
 
 function payload(placa: string, horario: string) {
@@ -175,7 +175,9 @@ test("PLG: teto abre carência, o fim bloqueia o painel e não o caixa, a entreg
 });
 
 test("PLG: tenant A não vê nem altera o uso do tenant B, e a marca some no pago", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
+  // A outra borracharia existe (sem linha em `tenants`, a agenda pública dela dá 404).
+  sqlite.prepare("INSERT INTO tenants (tenant_id, nome) VALUES ('outra-borracharia', 'Outra')").run();
   await req("/api/public/agendamentos", { method: "POST", body: payload("ABC1D23", "09:00") });
   const meu = await req("/api/owner/plano");
   assert.equal(meu.body.atendimentos, 1);
@@ -205,6 +207,7 @@ test("PLG: exec multilinha do D1 não derruba health, rota pública nem rota do 
     all: (sql, params) => db.all(sql, params),
     get: (sql, params) => db.get(sql, params),
     run: (sql, params) => db.run(sql, params),
+    batch: (stmts) => db.batch(stmts),
     async exec(sql: string) {
       if (sql.includes("\n")) {
         execMultilinha += 1;

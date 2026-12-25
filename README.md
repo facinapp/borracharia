@@ -34,9 +34,19 @@ O que o app garante hoje:
 - `/api/owner/setup` só cria o primeiro PIN do piloto `default` numa
   instalação nova; uma borracharia cadastrada cria o PIN logada na conta.
 - Login com Google conferido no Google (`GOOGLE_CLIENT_ID`); sem ele, 503.
-- Limite de tentativas: PIN (5 por borracharia, 20 por IP em 15 min),
-  senha (5 por e-mail) e cadastro (5 por IP por hora). PIN e senha em
-  PBKDF2; o hash antigo é refeito no próximo login certo.
+- Limite de tentativas, contado antes de conferir (rajada em paralelo não
+  passa) e dobrando a cada bloqueio seguido, até 24 h: PIN (5 por
+  borracharia, 20 por IP em 15 min), senha (5 por e-mail), cadastro (5 por
+  IP por hora) e agendamento público (10 por hora por IP em cada
+  borracharia). PIN e senha em PBKDF2; o hash antigo é refeito no próximo
+  login certo.
+- Google liga a conta só pelo `google_sub`: e-mail já cadastrado com senha
+  responde 409 (entre com a senha).
+- Acesso extra (equipe) não é dono: sem Ajustes, Pix, endereço, plano,
+  caixa e acessos. O dono remove o acesso no Plano, e o token de quem saiu
+  para de valer na hora.
+- Agenda pública de borracharia que não existe responde 404. CSV do caixa
+  sem fórmula (célula com `=`, `+`, `-`, `@` ganha `'`).
 - O plano pago só vem do thelinkpays ou do suporte (`/api/suporte/plano`,
   com o segredo `FACIN_SUPORTE_TOKEN`). O dono não marca o pago.
 - Cliente e borracheiro vindos do corpo do pedido são conferidos contra a
@@ -45,7 +55,11 @@ O que o app garante hoje:
 - Pix, WhatsApp e nome são os de cada borracharia (Ajustes). As variáveis
   `FACIN_PIX_*`, `FACIN_WHATSAPP` e `FACIN_SHOP_NAME` só valem para o piloto.
 - Número da OS de um contador único e atômico, sem repetir.
-- Troca de endereço uma vez só, antes do plano pago, levando todas as tabelas.
+- Troca de endereço uma vez só, antes do plano pago, levando todas as
+  tabelas numa transação. Endereço com dados em qualquer tabela (mesmo de
+  loja antiga sem linha em `tenants`) ou que já foi de outra loja está em
+  uso: a troca responde 409 e o cadastro pula para o próximo nome. Nada é
+  apagado.
 - O núcleo comum fica em `src/server/core/` (igual nos 20 apps; não editar aqui).
 
 Banco existente: aplicar `src/server/migrations/002-seguranca.sql` (uma

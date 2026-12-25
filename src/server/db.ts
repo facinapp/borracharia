@@ -19,6 +19,8 @@ export interface Database {
   get<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null>;
   run(sql: string, params?: unknown[]): Promise<DbRunResult>;
   exec(sql: string): Promise<void>;
+  /** Várias instruções numa transação só: ou todas entram, ou nenhuma. */
+  batch(stmts: Array<{ sql: string; params?: unknown[] }>): Promise<void>;
 }
 
 let current: Database | null = null;
@@ -48,6 +50,10 @@ export async function exec(sql: string): Promise<void> {
   await db().exec(sql);
 }
 
+export async function emLote(stmts: Array<{ sql: string; params?: unknown[] }>): Promise<void> {
+  await db().batch(stmts);
+}
+
 /** Adaptador D1 (Cloudflare Workers). */
 export function d1Database(d1: D1Database): Database {
   return {
@@ -65,6 +71,10 @@ export function d1Database(d1: D1Database): Database {
     },
     async exec(sql: string): Promise<void> {
       await d1.exec(sql);
+    },
+    async batch(stmts): Promise<void> {
+      // O D1 roda o batch como uma transação: um erro desfaz todas.
+      await d1.batch(stmts.map((s) => d1.prepare(s.sql).bind(...(s.params ?? []))));
     },
   };
 }

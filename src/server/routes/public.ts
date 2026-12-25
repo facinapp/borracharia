@@ -4,11 +4,17 @@
  * Nada aqui devolve dado de outro cliente: o conflito de horário não traz
  * nome, e Pix, WhatsApp e nome são os da própria borracharia (as variáveis
  * FACIN_* do Worker só valem para o tenant piloto `default`).
+ *
+ * Borracharia que não existe (sem linha em `tenants` e não é o piloto
+ * `default`) responde 404 antes de ler plano ou uso, para nenhuma visita com
+ * `?tenant=` qualquer criar linhas soltas. Agendar tem limite por IP em
+ * cada borracharia (core/limite.ts, LIMITE_PUBLICO: 10 por hora).
  */
 import { Hono } from "hono";
 import { query, get } from "../db.ts";
 import { addMinutes, findConflicts, toMinutes, type Busy } from "../scheduling.ts";
-import { tenantId } from "../lib/tenancy.ts";
+import { tenantId, DEFAULT_TENANT } from "../lib/tenancy.ts";
+import { LIMITE_PUBLICO, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { buildWhatsAppLink, confirmMessage } from "../lib/whatsapp.ts";
 import { digitsOnly } from "../../shared/format.ts";
@@ -38,7 +44,31 @@ function isPastDate(dateISO: string): boolean {
   return dateISO < today;
 }
 
+/** Mais que isto num agendamento é pedido inválido (e evita `too many SQL variables`). */
+const MAX_SERVICOS = 20;
+
+/** Lista de ids de serviço: só inteiros positivos, sem repetir, até MAX_SERVICOS. `null` se inválida. */
+function idsDeServico(valor: unknown): number[] | null {
+  if (!Array.isArray(valor)) return [];
+  if (valor.length > MAX_SERVICOS) return null;
+  if (!valor.every((n) => Number.isInteger(n) && (n as number) > 0)) return null;
+  return [...new Set(valor as number[])];
+}
+
+/** Rotas que respondem sem tenant (configuração do login) ou com o próprio `?slug=`. */
+const SEM_TENANT = ["/api/public/auth-config", "/api/public/tenant"];
+
 export function registerPublicRoutes(app: Hono<Env>): void {
+  app.use("/api/public/*", async (c, next) => {
+    if (SEM_TENANT.includes(c.req.path)) return next();
+    const tenant = tenantId(c);
+    if (tenant !== DEFAULT_TENANT) {
+      const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]);
+      if (!existe) return c.json({ error: "Borracharia não encontrada." }, 404);
+    }
+    return next();
+  });
+
   app.get("/api/public/loja", async (c) => {
     const tenant = tenantId(c);
     const settings = await getSettings(tenant);
@@ -74,10 +104,11 @@ export function registerPublicRoutes(app: Hono<Env>): void {
   app.get("/api/public/disponibilidade", async (c) => {
     const tenant = tenantId(c);
     const date = c.req.query("data") ?? "";
-    const servicoIds = (c.req.query("servico_ids") ?? "")
+    const servicoIds = [...new Set((c.req.query("servico_ids") ?? "")
       .split(",")
       .map((s) => Number(s))
-      .filter((n) => Number.isInteger(n) && n > 0);
+      .filter((n) => Number.isInteger(n) && n > 0))];
+    if (servicoIds.length > MAX_SERVICOS) return c.json({ error: "Escolha no máximo 20 serviços." }, 400);
     const mecanicoId = Number(c.req.query("mecanico_id") ?? "0") || 0;
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isPastDate(date)) {
@@ -143,6 +174,10 @@ export function registerPublicRoutes(app: Hono<Env>): void {
 
   app.post("/api/public/agendamentos", async (c) => {
     const tenant = tenantId(c);
+    // Por IP em cada borracharia. Sem teto global por loja: isso deixaria
+    // qualquer um de fora travar a agenda de uma borracharia.
+    const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
     let body: Record<string, unknown>;
     try {
       body = await c.req.json();
@@ -150,7 +185,8 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       return c.json({ error: "Dados inválidos. Tente de novo." }, 400);
     }
     const settings = await getSettings(tenant);
-    const servicoIds = Array.isArray(body.servico_ids) ? body.servico_ids as number[] : [];
+    const servicoIds = idsDeServico(body.servico_ids);
+    if (!servicoIds) return c.json({ error: "Escolha de 1 a 20 serviços válidos." }, 400);
     let previewTotal = 0;
     if (servicoIds.length > 0) {
       const svcs = await query<{ price: number }>(

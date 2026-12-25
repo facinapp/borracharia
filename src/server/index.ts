@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { bindDatabase, d1Database, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict } from "./lib/auth.ts";
+import { requireOwner, requireOwnerStrict, rotaSoDoDono } from "./lib/auth.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
@@ -76,14 +76,15 @@ export function createApp(): Hono<Env> {
       await next();
       return;
     }
-    if (path.startsWith("/api/owner/")) {
-      const owner = await requireOwnerStrict(c as never);
-      if (!owner) return c.json({ error: "Login necessário." }, 401);
-      await next();
-      return;
-    }
-    const owner = await requireOwner(c as never);
+    const owner = path.startsWith("/api/owner/")
+      ? await requireOwnerStrict(c as never)
+      : await requireOwner(c as never);
     if (!owner) return c.json({ error: "Login necessário." }, 401);
+    // Acesso da equipe (borracheiro): sem Ajustes, Pix, endereço, plano,
+    // caixa e acessos. Só o dono mexe nisso.
+    if (owner.papel !== "dono" && rotaSoDoDono(c.req.method, path)) {
+      return c.json({ error: "Só o dono da borracharia pode fazer isso." }, 403);
+    }
     await next();
   });
 

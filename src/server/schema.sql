@@ -12,8 +12,12 @@ CREATE TABLE IF NOT EXISTS tenants (
   nome TEXT NOT NULL DEFAULT '',
   whatsapp TEXT NOT NULL DEFAULT '',
   slug_trocado_em TEXT NOT NULL DEFAULT '',
+  -- Endereço anterior, depois da troca: fica reservado para sempre (o link
+  -- e o QR antigos nunca caem na loja de outra pessoa).
+  slug_antigo TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
+CREATE INDEX IF NOT EXISTS idx_tenants_slug_antigo ON tenants (slug_antigo);
 
 CREATE TABLE IF NOT EXISTS tenant_contas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -22,6 +26,9 @@ CREATE TABLE IF NOT EXISTS tenant_contas (
   nome TEXT NOT NULL DEFAULT '',
   senha_hash TEXT NOT NULL DEFAULT '',
   google_sub TEXT DEFAULT '',
+  -- 'dono' (quem abriu a borracharia) ou 'equipe' (acesso extra aberto pelo
+  -- dono: sem Ajustes, Pix, endereço, plano, caixa nem acessos).
+  papel TEXT NOT NULL DEFAULT 'dono',
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_tenant_contas_tenant ON tenant_contas (tenant_id);

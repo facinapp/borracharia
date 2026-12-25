@@ -18,8 +18,14 @@ import { get, run } from "../db.ts";
 import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, generateJwtSecret } from "../core/cripto.ts";
 import { tenantId, DEFAULT_TENANT } from "./tenancy.ts";
 
+/** `dono`: quem abriu a borracharia (conta principal ou PIN). `equipe`:
+ * acesso extra aberto pelo dono (o borracheiro), sem Ajustes, Pix, endereço,
+ * plano, caixa nem acessos. */
+export type Papel = "dono" | "equipe";
+
 export interface OwnerClaims {
   tenant: string;
+  papel: Papel;
   iss?: string;
 }
 
@@ -100,6 +106,31 @@ export async function loginOwnerPin(
 }
 
 /**
+ * O token da equipe é assinado com um segredo derivado do `jwt_secret` do
+ * tenant, então nunca passa como token de dono, e trocar o `jwt_secret`
+ * derruba os dois. O papel vem da assinatura, não de um campo que o
+ * portador possa editar (o token do núcleo só tem `tenant` e `exp`).
+ */
+function segredoDoPapel(jwtSecret: string, papel: Papel): string {
+  return papel === "dono" ? jwtSecret : `${jwtSecret}:equipe`;
+}
+
+/** Token de 24 h para o papel pedido, com o segredo atual do tenant. */
+export async function emitirToken(tenant: string, papel: Papel): Promise<string | null> {
+  const row = await getOwnerAuth(tenant);
+  if (!row?.jwt_secret) return null;
+  return await signOwnerToken(segredoDoPapel(row.jwt_secret, papel), tenant, 24 * 60 * 60);
+}
+
+/** Troca o segredo do tenant: todo token antigo (dono e equipe) para de valer. */
+export async function trocarSegredo(tenant: string): Promise<void> {
+  await run(
+    "UPDATE owner_auth SET jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ?",
+    [generateJwtSecret(), tenant],
+  );
+}
+
+/**
  * Valida o token do dono de um pedido. Devolve os claims ou null.
  * Só o Bearer assinado com o segredo do tenant do pedido passa.
  */
@@ -112,8 +143,26 @@ export async function verifyOwner(
   if (!token) return null;
   const row = await getOwnerAuth(tenant);
   if (!row?.jwt_secret) return null;
-  if (!(await verifyOwnerToken(token, row.jwt_secret, tenant))) return null;
-  return { tenant, iss: "facin" };
+  if (await verifyOwnerToken(token, row.jwt_secret, tenant)) return { tenant, papel: "dono", iss: "facin" };
+  if (await verifyOwnerToken(token, segredoDoPapel(row.jwt_secret, "equipe"), tenant)) {
+    return { tenant, papel: "equipe", iss: "facin" };
+  }
+  return null;
+}
+
+/**
+ * Rotas que a equipe não alcança (403): endereço, Ajustes (Pix, horários,
+ * folgas), acessos, plano/assinatura, caixa e relatórios. O resto do painel
+ * (agenda, OS, clientes, veículos, peças, lembretes) é o trabalho do dia.
+ */
+export function rotaSoDoDono(method: string, path: string): boolean {
+  if (path === "/api/auth/slug") return true;
+  if (path === "/api/settings" || path.startsWith("/api/settings/")) return method !== "GET";
+  if (path.startsWith("/api/owner/usuarios")) return true;
+  if (path.startsWith("/api/owner/caixa") || path.startsWith("/api/owner/relatorios")) return true;
+  if (path.startsWith("/api/owner/plano")) return method !== "GET";
+  if (path.startsWith("/api/plano/")) return true;
+  return false;
 }
 
 /** Guarda de rota do dono: sem login válido, null (a rota responde 401). */

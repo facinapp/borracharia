@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { hashPin } from "../core/cripto.ts";
+import { emitirToken, trocarSegredo } from "../lib/auth.ts";
 import {
   contarContas,
   exigirRecursoPago,
@@ -19,6 +20,18 @@ import { waMeLink } from "../../shared/mensagens.ts";
 export const planoRoutes = new Hono();
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Célula do CSV sem fórmula: o nome do cliente vem da agenda pública, e
+ * `=HYPERLINK(...)` abriria como fórmula na planilha do dono. Texto que
+ * começa com = + - @, tab ou CR ganha um apóstrofo na frente. Número fica
+ * como número (o valor negativo de um estorno não vira texto).
+ */
+export function celulaCsv(v: unknown): string {
+  if (typeof v === "number") return String(v);
+  const texto = String(v ?? "");
+  return /^[=+\-@\t\r]/.test(texto) ? `'${texto}` : texto;
+}
 
 function intervaloDoMes(mes: string): { de: string; ate: string } {
   const [ano, numero] = mes.split("-").map(Number);
@@ -87,8 +100,8 @@ planoRoutes.get("/api/owner/usuarios", async (c) => {
   const tenant = tenantId(c);
   const situacao = await situacaoDoTenant(tenant);
   const contas = await contarContas(tenant);
-  const linhas = await query<{ id: number; email: string; nome: string }>(
-    "SELECT id, email, nome FROM tenant_contas WHERE tenant_id = ? ORDER BY id",
+  const linhas = await query<{ id: number; email: string; nome: string; papel: string }>(
+    "SELECT id, email, nome, papel FROM tenant_contas WHERE tenant_id = ? ORDER BY id",
     [tenant],
   );
   return c.json({
@@ -118,10 +131,28 @@ planoRoutes.post("/api/owner/usuarios", async (c) => {
   const dupe = await get("SELECT email FROM tenant_contas WHERE email = ?", [email]);
   if (dupe) return c.json({ error: "Este e-mail já tem acesso." }, 409);
   await run(
-    "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, ?, '')",
+    "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub, papel) VALUES (?, ?, ?, ?, '', 'equipe')",
     [tenant, email, nome, await hashPin(senha)],
   );
   return c.json({ ok: true }, 201);
+});
+
+/**
+ * Remove um acesso da equipe. A conta do dono não sai por aqui. Troca o
+ * segredo do tenant, então o token de quem saiu para de valer na hora; o
+ * dono recebe um token novo na resposta.
+ */
+planoRoutes.delete("/api/owner/usuarios/:id", async (c) => {
+  const tenant = tenantId(c as never);
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Acesso não encontrado." }, 404);
+  const res = await run(
+    "DELETE FROM tenant_contas WHERE id = ? AND tenant_id = ? AND papel = 'equipe'",
+    [id, tenant],
+  );
+  if (!res.changes) return c.json({ error: "Acesso não encontrado." }, 404);
+  await trocarSegredo(tenant);
+  return c.json({ ok: true, token: await emitirToken(tenant, "dono") });
 });
 
 planoRoutes.get("/api/owner/relatorios", async (c) => {
@@ -182,7 +213,7 @@ planoRoutes.get("/api/owner/caixa/periodo.csv", async (c) => {
   const csv = [
     "data,ordem,cliente,forma,valor,borracheiro,comissao",
     ...linhas.map((l) => [l.data, l.ordem, l.cliente, l.forma, l.valor, l.borracheiro, l.comissao]
-      .map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")),
+      .map((v) => `"${celulaCsv(v).replace(/"/g, '""')}"`).join(",")),
   ].join("\n");
   return c.text(csv, 200, { "content-type": "text/csv; charset=utf-8" });
 });

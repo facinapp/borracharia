@@ -24,8 +24,7 @@ import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
-  limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { createOrder } from "../lib/create-order.ts";
 import { cancelarFilaPendente } from "../lib/lembretes.ts";
@@ -142,7 +141,9 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos." }, 400); }
     const pin = String(body.pin ?? "");
-    if (await requireOwner(c as never)) {
+    const logado = await requireOwner(c as never);
+    if (logado) {
+      if (logado.papel !== "dono") return c.json({ error: "Só o dono da borracharia cria o PIN." }, 403);
       const result = await criarPinDaConta(tenant, pin);
       if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
       return c.json({ ok: true });
@@ -158,21 +159,19 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     return c.json({ ok: true });
   });
 
-  // Login por PIN: 5 erros por borracharia ou 20 por IP em 15 min bloqueiam.
+  // Login por PIN: 5 tentativas por borracharia ou 20 por IP em 15 min
+  // bloqueiam; cada bloqueio seguido dobra (até 24 h).
   app.post("/api/owner/login", async (c) => {
     const tenant = tenantId(c);
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos." }, 400); }
-    const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
-    const espera = await segundosBloqueado(chaves);
+    // Conta a tentativa ANTES de conferir: uma rajada em paralelo não passa.
+    const chaveConta = `pin:${tenant}`;
+    const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
     if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
     const result = await loginOwnerPin(c, tenant, String(body.pin ?? ""));
-    if (!result.ok) {
-      await registrarTentativa(chaves[0], LIMITE_CONTA);
-      await registrarTentativa(chaves[1], LIMITE_IP);
-      return c.json({ error: result.error }, 401);
-    }
-    await limparTentativas(chaves[0]);
+    if (!result.ok) return c.json({ error: result.error }, 401);
+    await limparTentativas(chaveConta);
     return c.json({ ok: true, token: result.token, tenant });
   });
 
