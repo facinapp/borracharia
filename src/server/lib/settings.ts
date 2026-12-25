@@ -113,7 +113,12 @@ export async function getSettings(tenant: string): Promise<Settings> {
             lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, pix_chave, pix_nome, pix_cidade
      FROM configuracoes WHERE tenant_id = ?`,
     [tenant],
-  ).catch(() => null);
+  ).catch((err: unknown) => {
+    // Coluna que falta é migração não aplicada: falha alto, em vez de
+    // devolver o padrão e sumir com os ajustes de todas as borracharias.
+    if (/no such column/i.test(String((err as Error)?.message ?? err))) throw err;
+    return null;
+  });
   if (!row) {
     const base = defaultSettings();
     base.nome = await nomeVisivel(tenant, "");

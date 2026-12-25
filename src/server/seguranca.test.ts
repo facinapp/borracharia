@@ -451,3 +451,15 @@ test("equipe: acesso extra não é dono (sem Ajustes, Pix, endereço, plano, ace
   const donoNovo = { authorization: `Bearer ${removido.body.token}`, "x-facin-tenant": loja.tenant };
   assert.equal((await req("GET", "/api/settings", undefined, donoNovo)).status, 200);
 });
+
+test("sem a migração: falha alto (sem login sem limite, sem ajustes trocados pelo padrão)", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarBorracharia(req, "Borracharia Sem Migracao");
+  assert.equal((await req("PUT", "/api/settings", { whatsapp: "81988887777" }, loja.auth)).status, 200);
+  sqlite.exec("ALTER TABLE configuracoes DROP COLUMN pix_chave; DROP TABLE tentativas_login;");
+  const vitrine = await req("GET", `/api/public/loja?tenant=${loja.tenant}`);
+  assert.notEqual(vitrine.status, 200, "devolveu os ajustes padrão no lugar dos da loja");
+  const login = await req("POST", "/api/auth/login", { email: loja.email, senha: "errada99" });
+  assert.notEqual(login.status, 401, "conferiu a senha sem o limite de tentativas");
+  assert.notEqual((await req("POST", "/api/auth/login", { email: loja.email, senha: "senha123" })).status, 200);
+});
