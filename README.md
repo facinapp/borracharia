@@ -31,14 +31,20 @@ O que o app garante hoje:
 - Rotas do dono só com o token assinado pelo segredo da própria
   borracharia (`owner_auth.jwt_secret`). Não há modo aberto, Cloudflare
   Access nem PIN global (`FACIN_OWNER_PIN`/`FACIN_JWT_SECRET` saíram).
-- `/api/owner/setup` só cria o primeiro PIN do piloto `default` numa
-  instalação nova; uma borracharia cadastrada cria o PIN logada na conta.
+- `/api/owner/setup` sem token só cria o primeiro PIN do piloto `default`,
+  e só com o segredo do suporte (`x-facin-suporte`); sem ele, 404. O dono
+  cria ou troca o PIN em Ajustes (`POST /api/owner/pin`), com o PIN atual
+  ou a senha da conta; PIN novo de 6 a 8 dígitos (o antigo de 4 ainda
+  entra). A troca derruba os tokens antigos. O suporte cria ou troca o PIN
+  de uma loja sem acesso em `POST /api/suporte/acesso?tenant=<slug>`.
 - Login com Google conferido no Google (`GOOGLE_CLIENT_ID`); sem ele, 503.
+  Conta achada pelo `google_sub` só entra se o e-mail do Google é o da conta.
 - Limite de tentativas, contado antes de conferir (rajada em paralelo não
-  passa) e dobrando a cada bloqueio seguido, até 24 h: PIN (5 por
-  borracharia, 20 por IP em 15 min), senha (5 por e-mail), cadastro (5 por
-  IP por hora) e agendamento público (10 por hora por IP em cada
-  borracharia). PIN e senha em PBKDF2; o hash antigo é refeito no próximo
+  passa): PIN (5 por borracharia, 20 por IP em 15 min, 20 e 100 por dia),
+  senha (5 por e-mail), cadastro (5 por IP por hora) e agendamento público
+  (30 por hora por IP em cada borracharia, sem dobrar, contando só o
+  pedido válido). A agenda pública para no teto do grátis depois da
+  carência, e duas OS nunca ficam no mesmo horário do mesmo borracheiro. PIN e senha em PBKDF2; o hash antigo é refeito no próximo
   login certo.
 - Google liga a conta só pelo `google_sub`: e-mail já cadastrado com senha
   responde 409 (entre com a senha).
