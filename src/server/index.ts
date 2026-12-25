@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { bindDatabase, d1Database, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict } from "./lib/auth.ts";
+import { requireOwner, requireOwnerStrict, rotaSoDoDono } from "./lib/auth.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
@@ -25,11 +25,12 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
-    FACIN_OWNER_PIN?: string;
-    FACIN_JWT_SECRET?: string;
-    CF_ACCESS_TEAM_DOMAIN?: string;
-    CF_ACCESS_AUD?: string;
+    /** Client ID do Google (login com Google). Sem ele, as rotas do Google respondem 503. */
     GOOGLE_CLIENT_ID?: string;
+    /** Segredo do suporte para registrar o plano manualmente (/api/suporte/plano). */
+    FACIN_SUPORTE_TOKEN?: string;
+    THELINKPAYS_URL?: string;
+    THELINKPAYS_SECRET?: string;
   };
   Variables: {
     tenantId: string;
@@ -41,12 +42,12 @@ const ABERTO = [
   "/api/auth/login",
   "/api/auth/cadastro",
   "/api/auth/google",
-  "/api/auth/access/token",
-  "/api/auth/access/cadastro",
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
   "/api/public/auth-config",
+  "/api/suporte/plano",
+  "/api/suporte/acesso",
 ];
 
 export function createApp(): Hono<Env> {
@@ -66,20 +67,25 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
+  // Guarda do dono: TUDO em /api/* exige o token do dono do tenant do
+  // pedido, EXCETO a agenda pública, o status e as entradas de
+  // login/cadastro (e o suporte, que tem segredo próprio). Não há modo
+  // aberto nem Cloudflare Access: sem token válido, 401, mesmo sem PIN.
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";
     if (path.startsWith("/api/public/") || ABERTO.includes(path)) {
       await next();
       return;
     }
-    if (path.startsWith("/api/owner/")) {
-      const owner = await requireOwnerStrict(c as never);
-      if (!owner) return c.json({ error: "Login necessário." }, 401);
-      await next();
-      return;
-    }
-    const owner = await requireOwner(c as never);
+    const owner = path.startsWith("/api/owner/")
+      ? await requireOwnerStrict(c as never)
+      : await requireOwner(c as never);
     if (!owner) return c.json({ error: "Login necessário." }, 401);
+    // Acesso da equipe (borracheiro): sem Ajustes, Pix, endereço, plano,
+    // caixa e acessos. Só o dono mexe nisso.
+    if (owner.papel !== "dono" && rotaSoDoDono(c.req.method, path)) {
+      return c.json({ error: "Só o dono da borracharia pode fazer isso." }, 403);
+    }
     await next();
   });
 

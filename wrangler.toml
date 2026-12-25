@@ -9,23 +9,19 @@ database_name = "db-borracharia"
 database_id = "50794c66-a355-4ca3-8b97-29e6eecf67c9"
 
 # Staging (workers.dev) — piloto, sem dado real. As vars que precisam de
-# valor real do Tales (FACIN_PIX_CHAVE, FACIN_WHATSAPP, FACIN_OWNER_PIN,
-# FACIN_JWT_SECRET) ficam AUSENTES de propósito: sem elas o código opera em
-# modo piloto e Pix/WhatsApp simplesmente não aparecem.
+# valor real do Tales (FACIN_PIX_CHAVE, FACIN_WHATSAPP) ficam AUSENTES de
+# propósito, e só valem para o tenant piloto `default`: cada borracharia
+# cadastrada usa o Pix e o WhatsApp que salvou em Ajustes.
+# Segredos do Worker (nunca aqui): THELINKPAYS_SECRET, GOOGLE_CLIENT_ID
+# (sem ele, o login com Google responde 503) e FACIN_SUPORTE_TOKEN (registro
+# manual do plano pelo suporte; sem ele, a rota fica desligada).
+# Não há mais Cloudflare Access nem PIN global (FACIN_OWNER_PIN/FACIN_JWT_SECRET).
 [vars]
 # Plano pago vendido no thelinkpays. A chave (THELINKPAYS_SECRET) é segredo
 # do Worker, nunca aqui.
 THELINKPAYS_URL = "https://thelinkpays.com"
 FACIN_TENANT_ID = "default"
 FACIN_SHOP_NAME = "Borracharia Piloto"
-# Cloudflare Access (Zero Trust) — aplicação da borracharia AINDA NÃO EXISTE.
-# Será criada depois do deploy do staging (time facin, destinos
-# /api/owner/* + /painel*, Google + One-time PIN). Até lá, o placeholder
-# abaixo conta como "Access não configurado" (ver lib/access.ts e
-# lib/auth.ts) e o painel segue em modo piloto aberto até o PIN existir.
-# NUNCA inventar um AUD: cada aplicação tem o seu, criado no dashboard.
-CF_ACCESS_TEAM_DOMAIN = "facin.cloudflareaccess.com"
-CF_ACCESS_AUD = "5014aebb76a4811a37d793233a1393573507336840f20960195896635b781dd5"
 
 # Serve o SPA (dist/) — /agendar cai no index.html via SPA fallback;
 # /api/* e /privacidade vão para o Worker primeiro.

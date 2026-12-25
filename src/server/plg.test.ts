@@ -5,10 +5,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 import type { Database } from "./db.ts";
 import { contarAtendimentoAberto } from "./lib/plg.ts";
 import { PLG_MIGRATION_SQL } from "./lib/plg.ts";
-import { avaliarPlano, mesSaoPaulo, planoVazio, TEXTO_BLOQUEIO } from "./lib/plg-regras.ts";
+import { avaliarPlano, mesSaoPaulo, planoVazio, TEXTO_AGENDA_PAUSADA, TEXTO_BLOQUEIO } from "./lib/plg-regras.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -20,16 +21,19 @@ function nextWorkday(): string {
   return isoOf(d);
 }
 
+/** O plano pago vem do thelinkpays ou do suporte, nunca do dono. */
+const SUPORTE = { "x-facin-suporte": "suporte-teste" };
+
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste" };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req, db };
+  return { req, db, sqlite };
 }
 
 function payload(placa: string, horario: string) {
@@ -123,11 +127,13 @@ test("PLG: contador sobe na abertura, uma vez por OS, e o mês seguinte começa 
   assert.equal(dezembro.body.atendimentos, 1);
 });
 
-test("PLG: teto abre carência, o fim bloqueia o painel e não o caixa, a entrega nem a página pública", async () => {
+test("PLG: teto abre carência; o fim bloqueia o painel e a página pública, não o caixa nem a entrega", async () => {
   const { req, db } = setup();
   const primeira = await req("/api/public/agendamentos", { method: "POST", body: payload("ABC1D23", "09:00") });
   assert.equal(primeira.res.status, 201);
-  const id = primeira.body.order.id as number;
+  assert.equal(primeira.body.order.client_id, undefined, "a resposta pública não diz se o telefone já é cliente");
+  const lista = (await req("/api/orders")).body.orders as Array<{ id: number; identifier: string }>;
+  const id = lista.find((o) => o.identifier === primeira.body.order.identifier)!.id;
   const mes = (await req("/api/owner/plano")).body.mes as string;
   await db.run("UPDATE uso_mensal SET atendimentos = 30 WHERE tenant_id = 'default' AND mes = ?", [mes]);
 
@@ -156,22 +162,28 @@ test("PLG: teto abre carência, o fim bloqueia o painel e não o caixa, a entreg
   assert.equal((await req("/api/owner/caixa")).res.status, 200);
   const usoAntesDaPublica = (await req("/api/owner/plano")).body.atendimentos as number;
 
+  // A agenda pública também para no teto (antes: 201, e um anônimo gastava a cota).
   const publica = await req("/api/public/agendamentos", { method: "POST", body: payload("JKL4G89", "12:00") });
-  assert.equal(publica.res.status, 201);
+  assert.equal(publica.res.status, 403);
+  assert.equal(publica.body.error, TEXTO_AGENDA_PAUSADA);
   const usoDepois = (await req("/api/owner/plano")).body.atendimentos as number;
-  assert.equal(usoDepois, usoAntesDaPublica + 1);
+  assert.equal(usoDepois, usoAntesDaPublica);
 
-  const pago = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) });
+  const pago = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, SUPORTE);
   assert.equal(pago.res.status, 200);
   assert.equal(pago.body.pagoAtivo, true);
   assert.equal(pago.body.origem, "manual");
   const livre = await req("/api/orders", { method: "POST", body: payload("MNO5H12", "13:00") });
   assert.equal(livre.res.status, 201);
   assert.equal(livre.body.order.status, "agendado");
+  const publicaPaga = await req("/api/public/agendamentos", { method: "POST", body: payload("PQR6J34", "14:00") });
+  assert.equal(publicaPaga.res.status, 201);
 });
 
 test("PLG: tenant A não vê nem altera o uso do tenant B, e a marca some no pago", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
+  // A outra borracharia existe (sem linha em `tenants`, a agenda pública dela dá 404).
+  sqlite.prepare("INSERT INTO tenants (tenant_id, nome) VALUES ('outra-borracharia', 'Outra')").run();
   await req("/api/public/agendamentos", { method: "POST", body: payload("ABC1D23", "09:00") });
   const meu = await req("/api/owner/plano");
   assert.equal(meu.body.atendimentos, 1);
@@ -183,7 +195,7 @@ test("PLG: tenant A não vê nem altera o uso do tenant B, e a marca some no pag
   assert.equal(lojaOutra.body.marca_facin, true);
   assert.equal((await req("/api/owner/plano")).body.atendimentos, 1);
 
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) });
+  await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, SUPORTE);
   const loja = await req("/api/public/loja");
   assert.equal(loja.body.marca_facin, false);
   const confirmacao = await req("/api/public/agendamentos", { method: "POST", body: payload("DEF2E45", "10:00") });
@@ -201,6 +213,7 @@ test("PLG: exec multilinha do D1 não derruba health, rota pública nem rota do 
     all: (sql, params) => db.all(sql, params),
     get: (sql, params) => db.get(sql, params),
     run: (sql, params) => db.run(sql, params),
+    batch: (stmts) => db.batch(stmts),
     async exec(sql: string) {
       if (sql.includes("\n")) {
         execMultilinha += 1;
@@ -210,11 +223,7 @@ test("PLG: exec multilinha do D1 não derruba health, rota pública nem rota do 
     },
   };
   const app = createApp();
-  const env = {
-    DB: restrito as never,
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "aud-de-teste-nao-usar-em-producao",
-  };
+  const env = { DB: restrito as never };
   const pedir = (path: string) => app.request(path, { headers: { "content-type": "application/json" } }, env);
 
   const health = await pedir("/api/health");
@@ -251,7 +260,7 @@ test("PLG: grátis tem 1 acesso, pago inclui 2, extra é registro manual", async
   });
   assert.equal(segundo.res.status, 403);
 
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) });
+  await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, SUPORTE);
   const noPago = await req("/api/owner/usuarios", {
     method: "POST",
     body: JSON.stringify({ email: "paulo@pneus.test", senha: "senha-secreta", nome: "Paulo" }),
@@ -263,7 +272,7 @@ test("PLG: grátis tem 1 acesso, pago inclui 2, extra é registro manual", async
   });
   assert.equal(terceiro.res.status, 403);
 
-  const extra = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "usuario_extra" }) });
+  const extra = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "usuario_extra" }) }, SUPORTE);
   assert.equal(extra.body.usuariosExtras, 1);
   assert.equal(extra.body.limiteUsuarios, 3);
   const agoraCabe = await req("/api/owner/usuarios", {

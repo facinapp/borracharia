@@ -25,6 +25,10 @@ export interface Settings {
   retorno_dias: number;
   sinal_tipo: SinalTipo;
   sinal_valor: number;
+  /** Pix da própria borracharia. Sem chave, a agenda não mostra Pix. */
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
 }
 
 export const DIAS_SEMANA = [
@@ -52,6 +56,9 @@ export function defaultSettings(): Settings {
     retorno_dias: 30,
     sinal_tipo: "nenhum",
     sinal_valor: 0,
+    pix_chave: "",
+    pix_nome: "",
+    pix_cidade: "",
   };
 }
 
@@ -100,12 +107,18 @@ export async function getSettings(tenant: string): Promise<Settings> {
     nome: string; whatsapp: string; endereco: string;
     antecedencia_minima_min: number; intervalo_min: number; horarios: string;
     lembrete_janelas: string; retorno_dias: number; sinal_tipo: string; sinal_valor: number;
+    pix_chave: string; pix_nome: string; pix_cidade: string;
   }>(
     `SELECT nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min, horarios,
-            lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor
+            lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, pix_chave, pix_nome, pix_cidade
      FROM configuracoes WHERE tenant_id = ?`,
     [tenant],
-  ).catch(() => null);
+  ).catch((err: unknown) => {
+    // Coluna que falta é migração não aplicada: falha alto, em vez de
+    // devolver o padrão e sumir com os ajustes de todas as borracharias.
+    if (/no such column/i.test(String((err as Error)?.message ?? err))) throw err;
+    return null;
+  });
   if (!row) {
     const base = defaultSettings();
     base.nome = await nomeVisivel(tenant, "");
@@ -125,6 +138,9 @@ export async function getSettings(tenant: string): Promise<Settings> {
     retorno_dias: Number.isFinite(row.retorno_dias) && row.retorno_dias > 0 ? row.retorno_dias : base.retorno_dias,
     sinal_tipo: parseSinalTipo(row.sinal_tipo) ?? base.sinal_tipo,
     sinal_valor: Number.isFinite(row.sinal_valor) && row.sinal_valor >= 0 ? row.sinal_valor : 0,
+    pix_chave: row.pix_chave ?? "",
+    pix_nome: row.pix_nome ?? "",
+    pix_cidade: row.pix_cidade ?? "",
   };
 }
 
@@ -140,18 +156,21 @@ export async function saveSettings(tenant: string, settings: Settings): Promise<
   await run(
     `INSERT INTO configuracoes (
        tenant_id, nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min,
-       horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor,
+       pix_chave, pix_nome, pix_cidade, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
      ON CONFLICT(tenant_id) DO UPDATE SET
        nome = excluded.nome, whatsapp = excluded.whatsapp, endereco = excluded.endereco,
        antecedencia_minima_min = excluded.antecedencia_minima_min,
        intervalo_min = excluded.intervalo_min, horarios = excluded.horarios,
        lembrete_janelas = excluded.lembrete_janelas, retorno_dias = excluded.retorno_dias,
        sinal_tipo = excluded.sinal_tipo, sinal_valor = excluded.sinal_valor,
+       pix_chave = excluded.pix_chave, pix_nome = excluded.pix_nome, pix_cidade = excluded.pix_cidade,
        updated_at = datetime('now')`,
     [tenant, settings.nome, settings.whatsapp, settings.endereco,
       settings.antecedencia_minima_min, settings.intervalo_min, JSON.stringify(settings.horarios),
-      JSON.stringify(settings.lembrete_janelas), settings.retorno_dias, settings.sinal_tipo, settings.sinal_valor],
+      JSON.stringify(settings.lembrete_janelas), settings.retorno_dias, settings.sinal_tipo, settings.sinal_valor,
+      settings.pix_chave, settings.pix_nome, settings.pix_cidade],
   );
 }
 
@@ -178,3 +197,47 @@ export async function isFolgaMechanic(tenant: string, mechanicId: number, dateIS
   const folgas = await folgasDoMechanic(tenant, mechanicId);
   return folgas.includes(weekdayOf(dateISO));
 }
+
+/**
+ * Nome da borracharia nas mensagens e telas: o das configurações, senão o
+ * do cadastro. FACIN_SHOP_NAME do Worker só vale para o tenant piloto
+ * (`default`): numa borracharia cadastrada, o cliente veria o nome de outra.
+ */
+export async function nomeDaLoja(
+  tenant: string, settings: Settings, env: Record<string, unknown> | undefined,
+): Promise<string> {
+  const proprio = await nomeVisivel(tenant, settings.nome);
+  if (proprio) return proprio;
+  if (tenant === "default" && typeof env?.FACIN_SHOP_NAME === "string" && env.FACIN_SHOP_NAME) return env.FACIN_SHOP_NAME;
+  return "Borracharia";
+}
+
+/** WhatsApp da borracharia: o das configurações; FACIN_WHATSAPP só no piloto (`default`). */
+export function whatsappDaLoja(settings: Settings, tenant: string, env: Record<string, unknown> | undefined): string {
+  if (settings.whatsapp) return settings.whatsapp;
+  if (tenant === "default" && typeof env?.FACIN_WHATSAPP === "string") return env.FACIN_WHATSAPP;
+  return "";
+}
+
+/**
+ * Pix da borracharia: o das configurações. As variáveis FACIN_PIX_* do
+ * Worker só valem para o tenant piloto (`default`), nunca para uma
+ * borracharia cadastrada: o cliente dela pagaria no Pix de outra pessoa.
+ */
+export function pixDaLoja(
+  settings: Settings, tenant: string, env: Record<string, unknown> | undefined, nomeLoja: string,
+): { chave: string; nome: string; cidade: string } | null {
+  if (settings.pix_chave) {
+    return { chave: settings.pix_chave, nome: settings.pix_nome || nomeLoja, cidade: settings.pix_cidade || "BRASIL" };
+  }
+  if (tenant === "default" && typeof env?.FACIN_PIX_CHAVE === "string" && env.FACIN_PIX_CHAVE) {
+    return {
+      chave: env.FACIN_PIX_CHAVE,
+      nome: (typeof env.FACIN_PIX_NOME === "string" && env.FACIN_PIX_NOME) || nomeLoja,
+      cidade: (typeof env.FACIN_PIX_CIDADE === "string" && env.FACIN_PIX_CIDADE) || "BRASIL",
+    };
+  }
+  return null;
+}
+
+export { chavePixValida } from "../core/pix.ts";

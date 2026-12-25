@@ -11,8 +11,13 @@ CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   whatsapp TEXT NOT NULL DEFAULT '',
+  slug_trocado_em TEXT NOT NULL DEFAULT '',
+  -- Endereço anterior, depois da troca: fica reservado para sempre (o link
+  -- e o QR antigos nunca caem na loja de outra pessoa).
+  slug_antigo TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
+CREATE INDEX IF NOT EXISTS idx_tenants_slug_antigo ON tenants (slug_antigo);
 
 CREATE TABLE IF NOT EXISTS tenant_contas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -21,6 +26,9 @@ CREATE TABLE IF NOT EXISTS tenant_contas (
   nome TEXT NOT NULL DEFAULT '',
   senha_hash TEXT NOT NULL DEFAULT '',
   google_sub TEXT DEFAULT '',
+  -- 'dono' (quem abriu a borracharia) ou 'equipe' (acesso extra aberto pelo
+  -- dono: sem Ajustes, Pix, endereço, plano, caixa nem acessos).
+  papel TEXT NOT NULL DEFAULT 'dono',
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_tenant_contas_tenant ON tenant_contas (tenant_id);
@@ -46,6 +54,9 @@ CREATE TABLE IF NOT EXISTS configuracoes (
   retorno_dias INTEGER NOT NULL DEFAULT 30,
   sinal_tipo TEXT NOT NULL DEFAULT 'nenhum',
   sinal_valor REAL NOT NULL DEFAULT 0,
+  pix_chave TEXT NOT NULL DEFAULT '',
+  pix_nome TEXT NOT NULL DEFAULT '',
+  pix_cidade TEXT NOT NULL DEFAULT '',
   updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes (tenant_id);
@@ -253,4 +264,12 @@ CREATE TABLE IF NOT EXISTS uso_registro (
   mes TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (tenant_id, order_id)
+);
+
+-- Limite de tentativas de login (PIN e senha) e de cadastro (core/limite.ts).
+CREATE TABLE IF NOT EXISTS tentativas_login (
+  chave TEXT PRIMARY KEY,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  janela_inicio INTEGER NOT NULL DEFAULT 0,
+  bloqueado_ate INTEGER NOT NULL DEFAULT 0
 );

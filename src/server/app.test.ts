@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -19,12 +20,15 @@ function nextSunday(): string {
   return isoOf(d);
 }
 
+/** O plano pago vem do thelinkpays ou do suporte, nunca do dono. */
+const SUPORTE = { "x-facin-suporte": "suporte-teste" };
+
 function setup(extraEnv: Record<string, string> = {}) {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...extraEnv };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste", ...extraEnv };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -244,23 +248,22 @@ test("API: privacidade HTML traz a abertura do segmento", async () => {
   assert.ok(html.includes("facin.app"));
 });
 
-const ACCESS_ENV = {
-  CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-  CF_ACCESS_AUD: "aud-de-teste-nao-usar-em-producao",
-};
+const SEM_TOKEN = { authorization: "" };
 
-test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públicas seguem 200", async () => {
-  const { req } = setup(ACCESS_ENV);
-  const resumo = await req("/api/owner/resumo");
+test("guarda: sem token, /api/owner/* e o painel dão 401 mesmo sem PIN criado; rotas públicas seguem 200", async () => {
+  const { req } = setup();
+  const resumo = await req("/api/owner/resumo", undefined, SEM_TOKEN);
   assert.equal(resumo.res.status, 401);
-  const caixa = await req("/api/owner/caixa");
+  const caixa = await req("/api/owner/caixa", undefined, SEM_TOKEN);
   assert.equal(caixa.res.status, 401);
+  const parts = await req("/api/parts", undefined, SEM_TOKEN);
+  assert.equal(parts.res.status, 401);
   const pub = await req("/api/public/servicos");
   assert.equal(pub.res.status, 200);
   assert.equal(pub.body.servicos.length, 6);
 });
 
-test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto", async () => {
+test("guarda: com o token do dono, as rotas do dono respondem 200", async () => {
   const { req } = setup();
   const resumo = await req("/api/owner/resumo");
   assert.equal(resumo.res.status, 200);
@@ -268,20 +271,27 @@ test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto
   assert.equal(parts.res.status, 200);
 });
 
-test("API: PIN setup uma vez e login; depois exige token", async () => {
+test("API: PIN do piloto só pelo suporte, uma vez, com 6 a 8 dígitos; depois exige token", async () => {
   const { req } = setup();
   const status0 = await req("/api/owner/status");
   assert.equal(status0.body.hasPin, false);
-  const setupPin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  // Sem o segredo do suporte, o setup anônimo do piloto não existe.
+  const anonimo = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "123456" }) });
+  assert.equal(anonimo.res.status, 404);
+  const errado = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "123456" }) }, { "x-facin-suporte": "outro" });
+  assert.equal(errado.res.status, 404);
+  const curto = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) }, SUPORTE);
+  assert.equal(curto.res.status, 400);
+  const setupPin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "123456" }) }, SUPORTE);
   assert.equal(setupPin.res.status, 200);
-  const again = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "5678" }) });
+  const again = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "567890" }) }, SUPORTE);
   assert.equal(again.res.status, 409);
-  const bad = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "0000" }) });
+  const bad = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "000000" }) });
   assert.equal(bad.res.status, 401);
-  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
+  const login = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "123456" }) });
   assert.equal(login.res.status, 200);
   assert.ok(login.body.token);
-  const denied = await req("/api/parts");
+  const denied = await req("/api/parts", undefined, SEM_TOKEN);
   assert.equal(denied.res.status, 401);
   const ok = await req("/api/parts", undefined, { authorization: `Bearer ${login.body.token}` });
   assert.equal(ok.res.status, 200);
@@ -432,18 +442,17 @@ test("API: nome vazio em configuracoes aparece com tenants.nome e salva em confi
   assert.equal(empresa?.nome, "Pneus do João");
 });
 
-test("guarda: com Access, token de conta e PIN abrem rota de dono sem JWT do Access", async () => {
-  const { req } = setup(ACCESS_ENV);
-  const sem = await req("/api/owner/resumo");
+test("guarda: token da conta e do PIN abrem só a própria borracharia", async () => {
+  const { req } = setup();
+  const sem = await req("/api/owner/resumo", undefined, SEM_TOKEN);
   assert.equal(sem.res.status, 401);
 
-  const pin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "2468" }) });
+  const pin = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "246810" }) }, SUPORTE);
   assert.equal(pin.res.status, 200);
-  const sessao = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "2468" }) });
+  const sessao = await req("/api/owner/login", { method: "POST", body: JSON.stringify({ pin: "246810" }) });
   assert.equal(sessao.res.status, 200);
   const comPin = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${sessao.body.token}` });
   assert.equal(comPin.res.status, 200);
-  assert.equal(comPin.res.headers.get("cf-access-jwt-assertion") ?? null, null);
 
   const cad = await req("/api/auth/cadastro", {
     method: "POST",

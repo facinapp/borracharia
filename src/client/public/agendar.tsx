@@ -143,7 +143,7 @@ export function Agendar() {
           <p class="text-title text-brand">Horário confirmado</p>
           <p class="text-body mt-2 text-text-secondary">
             Seu código é <strong class="font-mono text-text-primary">{sucesso.identifier}</strong>.
-            Guarde para consultar ou remarcar.
+            Guarde para falar com a borracharia, se precisar remarcar.
           </p>
           <div class="mt-6 rounded-[12px] bg-subtle p-4 text-left text-body">
             <p class="text-heading">{servico?.name}</p>

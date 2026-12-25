@@ -1,6 +1,6 @@
 /** Ajustes da borracharia: nome, horários, lembretes e sinal. */
 import { useEffect, useState } from "preact/hooks";
-import { api, textoErro } from "../api.ts";
+import { api, setToken, textoErro } from "../api.ts";
 import { Erro, Esqueleto } from "./ui.tsx";
 import { PlanoPainel } from "./plano-painel.tsx";
 
@@ -21,6 +21,9 @@ interface Settings {
   retorno_dias: number;
   sinal_tipo: string;
   sinal_valor: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
   dias_semana: string[];
 }
 
@@ -163,6 +166,33 @@ export function SettingsView() {
         />
       </div>
 
+      <h3 class="text-heading mt-6 mb-3">Pix da borracharia</h3>
+      <p class="text-caption mb-3">É para esta chave que o cliente paga o sinal e o serviço. Sem chave, a agenda não mostra Pix.</p>
+      <label class="label" htmlFor="cfg-pix-chave">Chave Pix</label>
+      <input
+        id="cfg-pix-chave" class="field" placeholder="CPF, CNPJ, celular com +55, e-mail ou chave aleatória"
+        value={settings.pix_chave ?? ""}
+        onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+      />
+      <div class="flex gap-3 mt-3">
+        <div class="flex-1">
+          <label class="label" htmlFor="cfg-pix-nome">Nome no Pix</label>
+          <input
+            id="cfg-pix-nome" class="field" maxLength={25} placeholder="Nome de quem recebe"
+            value={settings.pix_nome ?? ""}
+            onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+          />
+        </div>
+        <div class="flex-1">
+          <label class="label" htmlFor="cfg-pix-cidade">Cidade no Pix</label>
+          <input
+            id="cfg-pix-cidade" class="field" maxLength={15} placeholder="Cidade"
+            value={settings.pix_cidade ?? ""}
+            onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+          />
+        </div>
+      </div>
+
       <h3 class="text-heading mt-6 mb-3">Sinal via Pix</h3>
       <label class="label" htmlFor="cfg-sinal-tipo">Tipo de sinal</label>
       <select
@@ -187,6 +217,77 @@ export function SettingsView() {
 
       <button class="btn-primary mt-6" disabled={carregando} onClick={salvar}>
         {carregando ? "Salvando…" : "Salvar configurações"}
+      </button>
+
+      <PinDoDono />
+    </div>
+  );
+}
+
+/**
+ * PIN de acesso do dono: cria ou troca. Pede o PIN atual ou a senha da
+ * conta; o PIN novo tem de 6 a 8 dígitos. Depois da troca, os outros
+ * aparelhos saem do painel e este recebe um login novo.
+ */
+function PinDoDono() {
+  const [temPin, setTemPin] = useState<boolean | null>(null);
+  const [pinAtual, setPinAtual] = useState("");
+  const [senha, setSenha] = useState("");
+  const [pinNovo, setPinNovo] = useState("");
+  const [erro, setErro] = useState("");
+  const [ok, setOk] = useState("");
+  const [salvando, setSalvando] = useState(false);
+
+  useEffect(() => {
+    api<{ hasPin: boolean }>("GET", "/api/owner/status")
+      .then((d) => setTemPin(Boolean(d.hasPin)))
+      .catch(() => setTemPin(null));
+  }, []);
+
+  async function salvarPin() {
+    setErro("");
+    setOk("");
+    setSalvando(true);
+    try {
+      const d = await api<{ token: string; tenant: string }>("POST", "/api/owner/pin", {
+        pin_novo: pinNovo, pin_atual: pinAtual || undefined, senha: senha || undefined,
+      });
+      if (d.token) setToken(d.token, d.tenant);
+      setOk(temPin ? "PIN trocado. Os outros aparelhos precisam entrar de novo." : "PIN criado.");
+      setTemPin(true);
+      setPinAtual("");
+      setSenha("");
+      setPinNovo("");
+    } catch (e) {
+      setErro(textoErro(e));
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  const so = (v: string) => v.replace(/\D/g, "").slice(0, 8);
+  return (
+    <div class="mt-8">
+      <h3 class="text-heading mb-1">{temPin ? "Trocar o PIN de acesso" : "Criar o PIN de acesso"}</h3>
+      <p class="text-caption mb-3">O PIN abre o painel sem e-mail e senha. Use de 6 a 8 dígitos.</p>
+      {erro && <p class="status-error rounded-[12px] p-3 text-label mb-3">{erro}</p>}
+      {ok && <p class="status-ok rounded-[12px] p-3 text-label mb-3">{ok}</p>}
+      {temPin && (
+        <div class="mt-3">
+          <label class="label" htmlFor="pin-atual">PIN atual</label>
+          <input id="pin-atual" class="field" inputMode="numeric" autoComplete="off" value={pinAtual} onInput={(e) => setPinAtual(so((e.target as HTMLInputElement).value))} />
+        </div>
+      )}
+      <div class="mt-3">
+        <label class="label" htmlFor="pin-senha">{temPin ? "Ou a senha da conta" : "Senha da conta"}</label>
+        <input id="pin-senha" class="field" type="password" autoComplete="current-password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
+      </div>
+      <div class="mt-3">
+        <label class="label" htmlFor="pin-novo">PIN novo</label>
+        <input id="pin-novo" class="field" inputMode="numeric" autoComplete="off" placeholder="6 a 8 dígitos" value={pinNovo} onInput={(e) => setPinNovo(so((e.target as HTMLInputElement).value))} />
+      </div>
+      <button class="btn-secondary mt-4" disabled={salvando || pinNovo.length < 6} onClick={salvarPin}>
+        {salvando ? "Salvando…" : temPin ? "Trocar PIN" : "Criar PIN"}
       </button>
     </div>
   );

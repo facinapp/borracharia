@@ -14,7 +14,6 @@ export function LoginView(props: { onLogin: () => void }) {
   const [cadastro, setCadastro] = useState(false);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(false);
-  const [criarPin, setCriarPin] = useState(false);
 
   useEffect(() => {
     const slug = new URLSearchParams(window.location.search).get("tenant") ?? "";
@@ -28,15 +27,13 @@ export function LoginView(props: { onLogin: () => void }) {
     setErro("");
     setCarregando(true);
     try {
-      if (criarPin) await api("POST", "/api/owner/setup", { pin });
       const d = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(d.token, d.tenant);
       props.onLogin();
     } catch (e) {
       const msg = (e as Error).message;
       if (msg.includes("Nenhum PIN criado")) {
-        setCriarPin(true);
-        setErro("Crie o PIN da borracharia (4 a 8 dígitos). Só na primeira vez.");
+        setErro("Esta borracharia ainda não tem PIN. Entre com a conta e crie o PIN em Ajustes.");
       } else {
         setErro(msg);
       }
@@ -106,7 +103,7 @@ export function LoginView(props: { onLogin: () => void }) {
           <p class="text-heading">Recuperar senha</p>
           <p class="text-body mt-2 text-text-secondary">
             A senha da conta não sai por e-mail. O PIN da borracharia abre o mesmo painel.
-            Se ainda não existe PIN, crie um na primeira entrada.
+            O PIN é criado em Ajustes, já dentro do painel. Sem senha e sem PIN, fale com o suporte.
           </p>
           <button
             type="button"
@@ -125,7 +122,7 @@ export function LoginView(props: { onLogin: () => void }) {
         <div class="mt-2">
           <Campo
             id="pin"
-            rotulo={criarPin ? "Crie o PIN de acesso" : "PIN de acesso"}
+            rotulo="PIN de acesso"
             value={pin}
             inputMode="numeric"
             placeholder="4 a 8 dígitos"
@@ -143,7 +140,7 @@ export function LoginView(props: { onLogin: () => void }) {
             <button type="button" class="btn-secondary" onClick={() => setPin((p) => p.slice(0, -1))}>Apagar</button>
           </div>
           <button type="button" class="btn-primary mt-4" disabled={carregando || pin.length < 4} onClick={entrarPin}>
-            {carregando ? "Entrando…" : criarPin ? "Criar PIN e entrar" : "Entrar"}
+            {carregando ? "Entrando…" : "Entrar"}
           </button>
         </div>
       )}
