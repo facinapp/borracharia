@@ -21,6 +21,9 @@ interface Settings {
   retorno_dias: number;
   sinal_tipo: string;
   sinal_valor: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
   dias_semana: string[];
 }
 
@@ -161,6 +164,33 @@ export function SettingsView() {
           value={settings.retorno_dias}
           onInput={(e) => setSettings({ ...settings, retorno_dias: Number((e.target as HTMLInputElement).value) })}
         />
+      </div>
+
+      <h3 class="text-heading mt-6 mb-3">Pix da borracharia</h3>
+      <p class="text-caption mb-3">É para esta chave que o cliente paga o sinal e o serviço. Sem chave, a agenda não mostra Pix.</p>
+      <label class="label" htmlFor="cfg-pix-chave">Chave Pix</label>
+      <input
+        id="cfg-pix-chave" class="field" placeholder="CPF, CNPJ, celular com +55, e-mail ou chave aleatória"
+        value={settings.pix_chave ?? ""}
+        onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+      />
+      <div class="flex gap-3 mt-3">
+        <div class="flex-1">
+          <label class="label" htmlFor="cfg-pix-nome">Nome no Pix</label>
+          <input
+            id="cfg-pix-nome" class="field" maxLength={25} placeholder="Nome de quem recebe"
+            value={settings.pix_nome ?? ""}
+            onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+          />
+        </div>
+        <div class="flex-1">
+          <label class="label" htmlFor="cfg-pix-cidade">Cidade no Pix</label>
+          <input
+            id="cfg-pix-cidade" class="field" maxLength={15} placeholder="Cidade"
+            value={settings.pix_cidade ?? ""}
+            onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+          />
+        </div>
       </div>
 
       <h3 class="text-heading mt-6 mb-3">Sinal via Pix</h3>

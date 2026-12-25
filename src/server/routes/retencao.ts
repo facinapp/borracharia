@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { get, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 import { listarRetorno } from "../lib/retencao.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
 import { exigirRecursoPago } from "../lib/plg.ts";
@@ -27,7 +27,7 @@ async function retornoHandler(c: Parameters<typeof requireOwner>[0] & {
   const acesso = await exigirRecursoPago(tenant, "horaDeVoltar");
   if (!acesso.ok) return c.json({ error: TEXTO_RECURSO_PAGO }, 403);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Borracharia";
+  const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const rows = await listarRetorno(tenant, settings.retorno_dias, todayISO());
   const clientes = rows.map((r) => {
     const mensagem = retornoMessage({

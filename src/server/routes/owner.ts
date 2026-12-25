@@ -1,9 +1,10 @@
 /**
  * Rotas do dono — painel da oficina.
  *
- * FASE 1: abertas (modo piloto, sem PIN — como a barbearia pré-Fase 2).
- * O login do dono por PIN + guarda de rota chega na Fase 2; até lá o
- * painel só existe no staging e a /agendar é a superfície pública.
+ * O PIN (setup/login/status) é público por necessidade; o resto passa
+ * pela guarda do index.ts e exige o token do dono do próprio tenant.
+ * Todo id que vem do corpo (client_id, mechanic_id, part_id) é conferido
+ * contra o tenant do pedido antes de gravar.
  *
  * GET  /api/owner/resumo?data=     Hoje: total do dia, próximas OS, caixa
  * GET  /api/owner/caixa?data=      OS entregues do dia por forma de pagamento
@@ -21,7 +22,11 @@
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { setupOwnerPin, loginOwnerPin, ownerHasPin, accessConfigured } from "../lib/auth.ts";
+import { requireOwner, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import {
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
+  limparTentativas, mensagemBloqueio,
+} from "../core/limite.ts";
 import { createOrder } from "../lib/create-order.ts";
 import { cancelarFilaPendente } from "../lib/lembretes.ts";
 import {
@@ -51,22 +56,22 @@ async function orderDetail(tenant: string, id: number) {
             v.plate, v.brand as vehicle_brand, v.model as vehicle_model, v.year as vehicle_year,
             m.name as mechanic_name
      FROM orders o
-     LEFT JOIN clients c ON c.id = o.client_id
-     LEFT JOIN vehicles v ON v.id = o.vehicle_id
-     LEFT JOIN mechanics m ON m.id = o.mechanic_id
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
+     LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id
+     LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
      WHERE o.id = ? AND o.tenant_id = ?`,
     [id, tenant],
   );
   if (!order) return null;
   const services = await query(
     `SELECT os.id, os.service_id, s.name, os.price, os.duration
-     FROM order_services os JOIN services s ON s.id = os.service_id
+     FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id
      WHERE os.tenant_id = ? AND os.order_id = ?`,
     [tenant, id],
   );
   const parts = await query(
     `SELECT op.id, op.part_id, p.name, op.quantity, op.price
-     FROM order_parts op JOIN parts p ON p.id = op.part_id
+     FROM order_parts op JOIN parts p ON p.id = op.part_id AND p.tenant_id = op.tenant_id
      WHERE op.tenant_id = ? AND op.order_id = ?`,
     [tenant, id],
   );
@@ -82,11 +87,11 @@ async function listOrders(tenant: string, date?: string, status?: string) {
     `SELECT o.*, c.name as client_name, c.phone as client_phone,
             v.plate, v.brand as vehicle_brand, v.model as vehicle_model,
             m.name as mechanic_name,
-            (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id WHERE os.order_id = o.id) as service_names
+            (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id WHERE os.order_id = o.id AND os.tenant_id = o.tenant_id) as service_names
      FROM orders o
-     LEFT JOIN clients c ON c.id = o.client_id
-     LEFT JOIN vehicles v ON v.id = o.vehicle_id
-     LEFT JOIN mechanics m ON m.id = o.mechanic_id
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
+     LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id
+     LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
      WHERE ${where.join(" AND ")}
      ORDER BY o.scheduled_date DESC, o.start_time ASC`,
     params,
@@ -99,6 +104,14 @@ function campoObrigatorio(campo: string): string {
   if (campo === "client_id") return "Escolha o cliente.";
   if (campo === "plate") return "Informe a placa.";
   return "Preencha os campos obrigatórios.";
+}
+
+/** O id (cliente, borracheiro) é deste tenant? Id de outra borracharia não passa. */
+async function doTenant(table: "clients" | "mechanics", id: unknown, tenant: string): Promise<boolean> {
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  const row = await get<{ id: number }>(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`, [n, tenant]);
+  return row !== null;
 }
 
 /** Atualiza campos de uma tabela com whitelist — nunca muda tenant_id. */
@@ -121,30 +134,51 @@ async function patchRow(
 }
 
 export function registerOwnerRoutes(app: Hono<Env>): void {
+  // Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
+  // instalação nova. Uma borracharia cadastrada só cria o PIN já logada na
+  // conta, e nunca por cima de um PIN existente.
   app.post("/api/owner/setup", async (c) => {
     const tenant = tenantId(c);
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos." }, 400); }
-    const result = await setupOwnerPin(c, tenant, String(body.pin ?? ""));
+    const pin = String(body.pin ?? "");
+    if (await requireOwner(c as never)) {
+      const result = await criarPinDaConta(tenant, pin);
+      if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+      return c.json({ ok: true });
+    }
+    if (await ownerHasPin(c, tenant)) {
+      return c.json({ error: "PIN já criado para esta borracharia — entre com o PIN." }, 409);
+    }
+    const result = await setupOwnerPin(c, tenant, pin);
     if (!result.ok) {
-      const status = result.error?.includes("já criado") ? 409 : 400;
-      return c.json({ error: result.error }, status);
+      if (result.status === 409) return c.json({ error: "Entre com a conta da borracharia para criar o PIN." }, 401);
+      return c.json({ error: result.error }, result.status ?? 400);
     }
     return c.json({ ok: true });
   });
 
+  // Login por PIN: 5 erros por borracharia ou 20 por IP em 15 min bloqueiam.
   app.post("/api/owner/login", async (c) => {
     const tenant = tenantId(c);
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos." }, 400); }
+    const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
+    const espera = await segundosBloqueado(chaves);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
     const result = await loginOwnerPin(c, tenant, String(body.pin ?? ""));
-    if (!result.ok) return c.json({ error: result.error }, 401);
+    if (!result.ok) {
+      await registrarTentativa(chaves[0], LIMITE_CONTA);
+      await registrarTentativa(chaves[1], LIMITE_IP);
+      return c.json({ error: result.error }, 401);
+    }
+    await limparTentativas(chaves[0]);
     return c.json({ ok: true, token: result.token, tenant });
   });
 
   app.get("/api/owner/status", async (c) => {
     const tenant = tenantId(c);
-    return c.json({ tenant, hasPin: await ownerHasPin(c, tenant), accessConfigured: accessConfigured(c) });
+    return c.json({ tenant, hasPin: await ownerHasPin(c, tenant) });
   });
 
   app.get("/api/owner/resumo", async (c) => {
@@ -157,7 +191,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       .reduce((acc, o) => acc + Number(o.total_price ?? 0), 0);
     const entregues = await query<{ forma_pagamento: string; total_price: number; comissao_valor: number; mechanic_name: string | null }>(
       `SELECT o.forma_pagamento, o.total_price, o.comissao_valor, m.name as mechanic_name
-       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id
+       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
        WHERE o.tenant_id = ? AND o.scheduled_date = ? AND o.status = 'entregue'`,
       [tenant, date],
     );
@@ -175,7 +209,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const date = c.req.query("data") || todayISO();
     const rows = await query<{ forma_pagamento: string; total_price: number; comissao_valor: number; mechanic_name: string | null }>(
       `SELECT o.forma_pagamento, o.total_price, o.comissao_valor, m.name as mechanic_name
-       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id
+       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
        WHERE o.tenant_id = ? AND o.scheduled_date = ? AND o.status = 'entregue'`,
       [tenant, date],
     );
@@ -276,6 +310,9 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const id = Number(c.req.param("id"));
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
+    if (body.mechanic_id !== undefined && body.mechanic_id !== null && !(await doTenant("mechanics", body.mechanic_id, tenant))) {
+      return c.json({ error: "Borracheiro não encontrado." }, 400);
+    }
     const ok = await patchRow("orders", id, tenant, body, ["mechanic_id", "notes"]);
     if (!ok) return c.json({ error: "Nada para atualizar." }, 400);
     return c.json({ order: await orderDetail(tenant, id) });
@@ -367,6 +404,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       }
       if (r.path === "vehicles") {
         body.plate = String(body.plate ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (!(await doTenant("clients", body.client_id, tenant))) return c.json({ error: "Cliente não encontrado." }, 400);
       }
       if (r.path === "clients" && typeof body.phone === "string") {
         body.phone = body.phone.trim();
@@ -392,6 +430,9 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
       if (r.path === "vehicles" && typeof body.plate === "string") {
         body.plate = body.plate.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      }
+      if (r.path === "vehicles" && body.client_id !== undefined && !(await doTenant("clients", body.client_id, tenant))) {
+        return c.json({ error: "Cliente não encontrado." }, 400);
       }
       const ok = await patchRow(r.table, Number(c.req.param("id")), tenant, body, r.cols);
       if (!ok) return c.json({ error: "Nada para atualizar." }, 400);

@@ -1,13 +1,32 @@
 /**
- * Auth de tenants — cadastro, login e Google/Access.
+ * Auth de tenants — cadastro, login e Google.
+ *
+ *   - POST /api/auth/cadastro: conta da borracharia (e-mail + senha), tenant
+ *     com slug único e seed próprio. Devolve token + tenant.
+ *   - POST /api/auth/login: e-mail + senha -> token + tenant.
+ *   - POST /api/auth/google: id_token do Google conferido no Google
+ *     (core/google.ts: assinatura, aud, iss, exp, e-mail verificado).
+ *     Sem GOOGLE_CLIENT_ID, 503.
+ *   - POST /api/auth/slug: troca o endereço uma vez só, antes do plano
+ *     pago, movendo TODAS as tabelas do tenant.
+ *
+ * Limites (core/limite.ts): login com 5 erros por e-mail ou 20 por IP em
+ * 15 min bloqueia; cadastro (e-mail ou Google) no máximo 5 por IP por hora.
+ * Não existe mais entrada pelo Cloudflare Access.
  */
 import { Hono } from "hono";
 import { get, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
-import { verifyAccessRequest } from "../lib/access.ts";
-import { signOwnerToken, hashPin, verifyPin } from "../core/cripto.ts";
+import { signOwnerToken, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
+import { verificarIdTokenGoogle } from "../core/google.ts";
+import {
+  LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, segundosBloqueado,
+  registrarTentativa, limparTentativas, mensagemBloqueio,
+} from "../core/limite.ts";
+import { requireOwner } from "../lib/auth.ts";
+import { situacaoDoTenant } from "../lib/plg.ts";
 import { seedTenant } from "../seed.ts";
-import { getSettings } from "../lib/settings.ts";
+import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 
 export const authRoutes = new Hono();
 
@@ -18,7 +37,7 @@ async function tenantSecret(tenant: string): Promise<string> {
     "SELECT jwt_secret FROM owner_auth WHERE tenant_id = ?", [tenant],
   ).catch(() => null);
   if (row?.jwt_secret) return row.jwt_secret;
-  const secret = crypto.randomUUID() + crypto.randomUUID();
+  const secret = generateJwtSecret();
   await run(
     "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, '', ?)",
     [tenant, secret],
@@ -29,22 +48,6 @@ async function tenantSecret(tenant: string): Promise<string> {
 async function issueToken(tenant: string): Promise<string> {
   const secret = await tenantSecret(tenant);
   return await signOwnerToken(secret, tenant, 24 * 60 * 60);
-}
-
-function parseGoogleIdToken(idToken: string): { sub?: string; email?: string; name?: string } | null {
-  try {
-    const parts = idToken.split(".");
-    if (parts.length !== 3) return null;
-    const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const payload = JSON.parse(
-      new TextDecoder().decode(
-        Uint8Array.from(atob(padded + "=".repeat((4 - (padded.length % 4)) % 4)), (ch) => ch.charCodeAt(0)),
-      ),
-    ) as { sub?: string; email?: string; name?: string };
-    return payload;
-  } catch {
-    return null;
-  }
 }
 
 async function findOrCreateTenantForEmail(
@@ -76,6 +79,9 @@ async function findOrCreateTenantForEmail(
 }
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
+  const chaveIp = `comecar:${ipDoPedido(c)}`;
+  const espera = await segundosBloqueado([chaveIp]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     email?: string; senha?: string; nome?: string; nome_borracharia?: string; nome_estudio?: string;
   } | null;
@@ -90,6 +96,7 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   const { tenant } = await findOrCreateTenantForEmail(email, nomeLoja);
   const senhaHash = await hashPin(senha);
   await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [senhaHash, email]);
+  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
   const token = await issueToken(tenant);
   return c.json({ ok: true, token, tenant }, 201);
 });
@@ -99,81 +106,102 @@ authRoutes.post("/api/auth/login", async (c) => {
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
   if (!EMAIL_RE.test(email) || !senha) return c.json({ error: "E-mail ou senha inválidos." }, 400);
+  const chaves = [`senha:${email}`, `ip:${ipDoPedido(c)}`];
+  const espera = await segundosBloqueado(chaves);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const conta = await get<{ tenant_id: string; senha_hash: string }>(
     "SELECT tenant_id, senha_hash FROM tenant_contas WHERE email = ?", [email],
   ).catch(() => null);
-  if (!conta || !conta.senha_hash) return c.json({ error: "E-mail ou senha incorretos." }, 401);
-  if (!(await verifyPin(senha, conta.senha_hash))) {
+  if (!conta || !conta.senha_hash || !(await verifyPin(senha, conta.senha_hash))) {
+    await registrarTentativa(chaves[0], LIMITE_CONTA);
+    await registrarTentativa(chaves[1], LIMITE_IP);
     return c.json({ error: "E-mail ou senha incorretos." }, 401);
+  }
+  await limparTentativas(chaves[0]);
+  if (hashLegado(conta.senha_hash)) {
+    await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [await hashPin(senha), email]);
   }
   const token = await issueToken(conta.tenant_id);
   return c.json({ ok: true, token, tenant: conta.tenant_id });
 });
 
 authRoutes.post("/api/auth/google", async (c) => {
-  const body = await c.req.json().catch(() => null) as { id_token?: string; nome_borracharia?: string } | null;
-  const claims = parseGoogleIdToken(String(body?.id_token ?? ""));
-  if (!claims?.sub || !claims.email) return c.json({ error: "Login do Google inválido." }, 400);
-  const bySub = await get<{ tenant_id: string; email: string }>(
-    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ?", [claims.sub],
-  ).catch(() => null);
-  if (bySub) {
-    const token = await issueToken(bySub.tenant_id);
-    return c.json({ ok: true, token, tenant: bySub.tenant_id });
+  const clientId = (c.env as Record<string, unknown> | undefined)?.GOOGLE_CLIENT_ID;
+  if (typeof clientId !== "string" || !clientId) {
+    return c.json({ error: "O login com Google ainda não foi configurado — entre com e-mail e senha." }, 503);
   }
-  const nomeLoja = String(body?.nome_borracharia ?? claims.name ?? "Minha borracharia").trim();
+  const body = await c.req.json().catch(() => null) as { id_token?: string; nome_borracharia?: string } | null;
+  const claims = await verificarIdTokenGoogle(clientId, String(body?.id_token ?? ""));
+  if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
+  const conta = await get<{ tenant_id: string; email: string }>(
+    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? OR email = ?", [claims.sub, claims.email],
+  ).catch(() => null);
+  if (conta) {
+    await run("UPDATE tenant_contas SET google_sub = ? WHERE email = ? AND COALESCE(google_sub, '') = ''", [claims.sub, conta.email]);
+    const token = await issueToken(conta.tenant_id);
+    return c.json({ ok: true, token, tenant: conta.tenant_id });
+  }
+  // Primeira entrada pelo Google cria a borracharia: conta como cadastro.
+  const chaveIp = `comecar:${ipDoPedido(c)}`;
+  const espera = await segundosBloqueado([chaveIp]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const nomeLoja = String(body?.nome_borracharia ?? claims.nome ?? "").trim() || "Minha borracharia";
   const { tenant, created } = await findOrCreateTenantForEmail(claims.email, nomeLoja, claims.sub);
+  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
   const token = await issueToken(tenant);
   return c.json({ ok: true, token, tenant, created }, created ? 201 : 200);
 });
 
-authRoutes.post("/api/auth/access/token", async (c) => {
-  const access = await verifyAccessRequest(c);
-  if (!access) return c.json({ error: "Login do Access inválido." }, 401);
-  const { tenant } = await findOrCreateTenantForEmail(access.email, "Minha borracharia");
-  const token = await issueToken(tenant);
-  return c.json({ ok: true, token, tenant });
-});
-
-authRoutes.post("/api/auth/access/cadastro", async (c) => {
-  const access = await verifyAccessRequest(c);
-  if (!access) return c.json({ error: "Login do Access inválido." }, 401);
-  const body = await c.req.json().catch(() => null) as { nome_borracharia?: string } | null;
-  const nomeLoja = String(body?.nome_borracharia ?? "Minha borracharia").trim();
-  const { tenant, created } = await findOrCreateTenantForEmail(access.email, nomeLoja);
-  const token = await issueToken(tenant);
-  return c.json({ ok: true, token, tenant, created }, created ? 201 : 200);
-});
+/**
+ * Troca o endereço (slug) da borracharia. Uma vez só, e antes do plano
+ * pago: depois disso o endereço já está em cartão, anúncio e na conta do
+ * thelinkpays (que é o tenant_id), e quem troca é o suporte. Move TODAS as
+ * tabelas do tenant, inclusive plano e uso do mês.
+ */
+const TABELAS_DO_TENANT = [
+  "tenant_contas", "owner_auth", "configuracoes", "clients", "vehicles", "mechanics", "folgas_mechanic",
+  "services", "parts", "orders", "order_services", "order_parts", "lembretes_fila",
+  "mensagens_agendadas", "mensagem_envios", "tenant_plano", "uso_mensal", "uso_registro",
+];
 
 authRoutes.post("/api/auth/slug", async (c) => {
   const tenant = tenantId(c);
+  if (!(await requireOwner(c as never))) return c.json({ error: "Login necessário." }, 401);
   const body = await c.req.json().catch(() => null) as { slug?: string } | null;
   const slug = String(body?.slug ?? "").trim().toLowerCase();
   if (!isValidTenantSlug(slug)) return c.json({ error: "Slug inválido. Use letras minúsculas, números e hífen." }, 400);
+  if (slug === tenant) return c.json({ error: "Este já é o endereço da borracharia." }, 400);
+  const atual = await get<{ slug_trocado_em: string }>(
+    "SELECT slug_trocado_em FROM tenants WHERE tenant_id = ?", [tenant],
+  ).catch(() => null);
+  if (!atual || atual.slug_trocado_em) {
+    return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 403);
+  }
+  if ((await situacaoDoTenant(tenant)).pagoAtivo) {
+    return c.json({ error: "Com o plano pago ativo, a troca de endereço é feita pelo suporte." }, 403);
+  }
   const taken = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [slug]).catch(() => null);
   if (taken) return c.json({ error: "Este endereço já está em uso." }, 409);
-  await run("UPDATE tenants SET tenant_id = ? WHERE tenant_id = ?", [slug, tenant]);
-  await run("UPDATE tenant_contas SET tenant_id = ? WHERE tenant_id = ?", [slug, tenant]);
-  for (const table of [
-    "configuracoes", "owner_auth", "clients", "vehicles", "mechanics", "folgas_mechanic",
-    "services", "parts", "orders", "order_services", "order_parts", "lembretes_fila",
-    "mensagens_agendadas", "mensagem_envios",
-  ]) {
-    await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]).catch(() => null);
+  // Linhas soltas do endereço novo (ex.: plano lido por uma visita à
+  // agenda com ?tenant=) bateriam na chave primária no meio da troca.
+  for (const table of ["tenant_plano", "uso_mensal", "uso_registro", "configuracoes", "owner_auth"]) {
+    await run(`DELETE FROM ${table} WHERE tenant_id = ?`, [slug]);
   }
-  return c.json({ ok: true, tenant: slug });
+  await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
+  for (const table of TABELAS_DO_TENANT) {
+    await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]);
+  }
+  const token = await issueToken(slug);
+  return c.json({ ok: true, tenant: slug, token });
 });
 
 authRoutes.get("/api/auth/me", async (c) => {
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  return c.json({ tenant, shopName: settings.nome || "Borracharia" });
+  return c.json({ tenant, shopName: await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined) });
 });
 
 authRoutes.get("/api/public/auth-config", async (c) => {
   const google = Boolean(c.env?.GOOGLE_CLIENT_ID);
-  const access = Boolean(
-    c.env?.CF_ACCESS_TEAM_DOMAIN && c.env?.CF_ACCESS_AUD && !String(c.env?.CF_ACCESS_AUD).startsWith("PREENCHER_"),
-  );
-  return c.json({ google, access, email: true });
+  return c.json({ google, email: true });
 });

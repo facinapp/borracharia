@@ -18,21 +18,6 @@ export function PlanoPainel() {
   if (!plano) return null;
   const proposta = plano.proposta;
 
-  async function acao(nomeAcao: "pago" | "gratis" | "avulso" | "usuario_extra", aviso: string) {
-    setErro("");
-    setOk("");
-    setEnviando(nomeAcao);
-    try {
-      await api("POST", "/api/owner/plano", { acao: nomeAcao });
-      setOk(aviso);
-      recarregar();
-    } catch (e) {
-      setErro(textoErro(e));
-    } finally {
-      setEnviando("");
-    }
-  }
-
   async function novoAcesso() {
     setErro("");
     setOk("");
@@ -56,7 +41,7 @@ export function PlanoPainel() {
       <h2 class="text-heading">Plano da borracharia</h2>
       {!tlp?.ligado && (<>
       <p class="text-caption mt-1">
-        Registro manual. Os valores abaixo são proposta e ainda não cobram ninguém.
+        Os valores abaixo são proposta. Enquanto a assinatura não está ligada, quem ativa o plano pago é o suporte do facin.
       </p>
       </>)}
       {erro ? <div class="mt-3"><Aviso>{erro}</Aviso></div> : null}
@@ -78,26 +63,8 @@ export function PlanoPainel() {
       </div>
 
 <AssinarThelinkpays estado={tlp} />
-      {!tlp?.ligado && (<>
-      <div class="mt-3 grid gap-2">
-        <button type="button" class="btn-primary" disabled={enviando !== ""} onClick={() => acao("pago", "Plano pago registrado. Nada foi cobrado.")}>
-          {enviando === "pago" ? "Registrando…" : "Registrar plano pago"}
-        </button>
-        <button type="button" class="btn-secondary" disabled={enviando !== ""} onClick={() => acao("avulso", "Mês avulso registrado por 30 dias. Nada foi cobrado.")}>
-          {enviando === "avulso" ? "Registrando…" : "Registrar mês avulso"}
-        </button>
-        <button type="button" class="btn-secondary" disabled={enviando !== ""} onClick={() => acao("usuario_extra", "Acesso extra anotado. Ele vale com o plano pago.")}>
-          {enviando === "usuario_extra" ? "Registrando…" : "Registrar acesso extra"}
-        </button>
-        {plano.pagoAtivo ? (
-          <button type="button" class="btn-secondary" disabled={enviando !== ""} onClick={() => acao("gratis", "Plano voltou ao grátis.")}>
-            Voltar ao grátis
-          </button>
-        ) : null}
-      </div>
-      </>)}
       <h3 class="text-heading mt-6">Novo acesso ao painel</h3>
-      <p class="text-caption mt-1">No grátis cabe 1. No pago cabem 2, mais os extras registrados.</p>
+      <p class="text-caption mt-1">No grátis cabe 1. No pago cabem 2, mais os extras que o suporte registrar.</p>
       <div class="mt-3">
         <label class="label" htmlFor="acesso-nome">Nome</label>
         <input id="acesso-nome" class="field" value={nome} onInput={(e) => setNome((e.target as HTMLInputElement).value)} />

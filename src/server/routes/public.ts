@@ -1,5 +1,9 @@
 /**
  * Rotas públicas — agenda do cliente, sem login.
+ *
+ * Nada aqui devolve dado de outro cliente: o conflito de horário não traz
+ * nome, e Pix, WhatsApp e nome são os da própria borracharia (as variáveis
+ * FACIN_* do Worker só valem para o tenant piloto `default`).
  */
 import { Hono } from "hono";
 import { query, get } from "../db.ts";
@@ -8,7 +12,7 @@ import { tenantId } from "../lib/tenancy.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { buildWhatsAppLink, confirmMessage } from "../lib/whatsapp.ts";
 import { digitsOnly } from "../../shared/format.ts";
-import { getSettings, horarioDoDia, isFolgaMechanic } from "../lib/settings.ts";
+import { getSettings, horarioDoDia, isFolgaMechanic, nomeDaLoja, pixDaLoja, whatsappDaLoja } from "../lib/settings.ts";
 import { createOrder } from "../lib/create-order.ts";
 import { calcularSinal } from "../lib/retencao.ts";
 import { carregarOrderFila, gerarFilaParaOrder } from "../lib/lembretes.ts";
@@ -26,13 +30,7 @@ type Env = {
   };
 };
 
-function shopName(c: { env?: Record<string, unknown> }, settingsNome: string): string {
-  return (c.env?.FACIN_SHOP_NAME as string) || settingsNome || "Borracharia";
-}
-
-function shopWhatsApp(c: { env?: Record<string, unknown> }): string {
-  return digitsOnly((c.env?.FACIN_WHATSAPP as string) || "");
-}
+type Ctx = { env?: Record<string, unknown> };
 
 function isPastDate(dateISO: string): boolean {
   const now = new Date();
@@ -44,7 +42,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
   app.get("/api/public/loja", async (c) => {
     const tenant = tenantId(c);
     const settings = await getSettings(tenant);
-    const nome = shopName(c, settings.nome);
+    const nome = await nomeDaLoja(tenant, settings, (c as Ctx).env);
     const situacao = await situacaoDoTenant(tenant);
     return c.json({
       tenant,
@@ -52,7 +50,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       whatsapp: settings.whatsapp,
       endereco: settings.endereco,
       horarios: settings.horarios,
-      pix: { configurado: Boolean(c.env?.FACIN_PIX_CHAVE) },
+      pix: { configurado: pixDaLoja(settings, tenant, (c as Ctx).env, nome) !== null },
       marca_facin: situacao.marcaFacin,
     });
   });
@@ -114,15 +112,15 @@ export function registerPublicRoutes(app: Hono<Env>): void {
         busyByMechanic.set(m.id, [{ kind: "blocked", start_time: "00:00", end_time: "23:59", label: "folga" }]);
         continue;
       }
-      const rows = await query<{ start_time: string; end_time: string; client_name: string | null }>(
-        `SELECT o.start_time, o.end_time, cl.name as client_name
-         FROM orders o LEFT JOIN clients cl ON cl.id = o.client_id
+      const rows = await query<{ start_time: string; end_time: string }>(
+        `SELECT o.start_time, o.end_time
+         FROM orders o
          WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'`,
         [tenant, m.id, date],
       );
       busyByMechanic.set(
         m.id,
-        rows.map((r): Busy => ({ kind: "order", start_time: r.start_time, end_time: r.end_time, label: r.client_name || "outro agendamento" })),
+        rows.map((r): Busy => ({ kind: "order", start_time: r.start_time, end_time: r.end_time, label: "outro agendamento" })),
       );
     }
 
@@ -162,17 +160,18 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       previewTotal = svcs.reduce((a, s) => a + s.price, 0);
     }
     const sinalValorCfg = calcularSinal(settings.sinal_tipo, settings.sinal_valor, previewTotal);
-    const pixChave = (c.env?.FACIN_PIX_CHAVE as string) || "";
-    const pixConfigurado = Boolean(pixChave && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE);
+    const nomeLoja = await nomeDaLoja(tenant, settings, (c as Ctx).env);
+    const pixLoja = pixDaLoja(settings, tenant, (c as Ctx).env, nomeLoja);
+    const pixConfigurado = pixLoja !== null;
     let sinalStatus = "";
     let sinalPix: string | null = null;
     if (sinalValorCfg > 0) {
-      if (pixConfigurado) {
+      if (pixLoja) {
         sinalStatus = "aguardando";
         sinalPix = buildPixPayload({
-          chave: pixChave,
-          nome: (c.env?.FACIN_PIX_NOME as string) || shopName(c, settings.nome),
-          cidade: (c.env?.FACIN_PIX_CIDADE as string) || undefined,
+          chave: pixLoja.chave,
+          nome: pixLoja.nome,
+          cidade: pixLoja.cidade,
           valor: sinalValorCfg,
           txid: "SINAL",
         });
@@ -203,7 +202,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     }
     const order = result.order as Record<string, unknown>;
     const services = await query<{ name: string }>(
-      `SELECT s.name FROM order_services os JOIN services s ON s.id = os.service_id
+      `SELECT s.name FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id
        WHERE os.tenant_id = ? AND os.order_id = ?`,
       [tenant, order.id],
     );
@@ -213,21 +212,21 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     try {
       const ordemFila = await carregarOrderFila(tenant, Number(order.id));
       if (ordemFila) {
-        await gerarFilaParaOrder(tenant, shopName(c, settings.nome), ordemFila, settings.lembrete_janelas);
+        await gerarFilaParaOrder(tenant, nomeLoja, ordemFila, settings.lembrete_janelas);
       }
     } catch { /* fila é regenerável */ }
 
-    const pix = sinalPix ?? (pixChave && !sinalValorCfg
+    const pix = sinalPix ?? (pixLoja && !sinalValorCfg
       ? buildPixPayload({
-          chave: pixChave,
-          nome: (c.env?.FACIN_PIX_NOME as string) || shopName(c, settings.nome),
-          cidade: (c.env?.FACIN_PIX_CIDADE as string) || undefined,
+          chave: pixLoja.chave,
+          nome: pixLoja.nome,
+          cidade: pixLoja.cidade,
           valor: Number(order.total_price ?? 0),
           txid: String(order.identifier ?? "FACIN"),
         })
       : null);
 
-    const wa = shopWhatsApp(c);
+    const wa = digitsOnly(whatsappDaLoja(settings, tenant, (c as Ctx).env));
     const whatsapp = wa
       ? buildWhatsAppLink(
           wa,
@@ -246,7 +245,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       order,
       pix,
       whatsapp,
-      shop: shopName(c, settings.nome),
+      shop: nomeLoja,
       sinal_valor: sinalValorCfg,
       sinal_status: sinalStatus,
       sinal_indisponivel: sinalValorCfg > 0 && !pixConfigurado,

@@ -71,13 +71,13 @@ export async function carregarOrderFila(tenant: string, orderId: number): Promis
             COALESCE((
               SELECT GROUP_CONCAT(s.name, ', ')
               FROM order_services os
-              JOIN services s ON s.id = os.service_id
+              JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id
               WHERE os.order_id = o.id AND os.tenant_id = o.tenant_id
             ), '') as service_names
      FROM orders o
-     LEFT JOIN clients c ON c.id = o.client_id
-     LEFT JOIN mechanics m ON m.id = o.mechanic_id
-     LEFT JOIN vehicles v ON v.id = o.vehicle_id
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
+     LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
+     LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id
      WHERE o.id = ? AND o.tenant_id = ?`,
     [orderId, tenant],
   );
@@ -156,8 +156,8 @@ export async function listarFila(tenant: string): Promise<FilaItem[]> {
             o.identifier, o.client_id, o.scheduled_date, o.start_time,
             c.name as client_name, c.phone as client_phone
      FROM lembretes_fila f
-     JOIN orders o ON o.id = f.order_id
-     LEFT JOIN clients c ON c.id = o.client_id
+     JOIN orders o ON o.id = f.order_id AND o.tenant_id = f.tenant_id
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
      WHERE f.tenant_id = ? AND f.status IN ('pendente', 'enviado')
      ORDER BY f.enviar_apos ASC, f.id ASC`,
     [tenant],

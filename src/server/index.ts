@@ -25,11 +25,12 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
-    FACIN_OWNER_PIN?: string;
-    FACIN_JWT_SECRET?: string;
-    CF_ACCESS_TEAM_DOMAIN?: string;
-    CF_ACCESS_AUD?: string;
+    /** Client ID do Google (login com Google). Sem ele, as rotas do Google respondem 503. */
     GOOGLE_CLIENT_ID?: string;
+    /** Segredo do suporte para registrar o plano manualmente (/api/suporte/plano). */
+    FACIN_SUPORTE_TOKEN?: string;
+    THELINKPAYS_URL?: string;
+    THELINKPAYS_SECRET?: string;
   };
   Variables: {
     tenantId: string;
@@ -41,12 +42,11 @@ const ABERTO = [
   "/api/auth/login",
   "/api/auth/cadastro",
   "/api/auth/google",
-  "/api/auth/access/token",
-  "/api/auth/access/cadastro",
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
   "/api/public/auth-config",
+  "/api/suporte/plano",
 ];
 
 export function createApp(): Hono<Env> {
@@ -66,6 +66,10 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
+  // Guarda do dono: TUDO em /api/* exige o token do dono do tenant do
+  // pedido, EXCETO a agenda pública, o status e as entradas de
+  // login/cadastro (e o suporte, que tem segredo próprio). Não há modo
+  // aberto nem Cloudflare Access: sem token válido, 401, mesmo sem PIN.
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";
     if (path.startsWith("/api/public/") || ABERTO.includes(path)) {

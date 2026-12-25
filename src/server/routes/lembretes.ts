@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 import { listarFila, gerarFilaParaOrder, carregarOrderFila, marcarFilaEnviada } from "../lib/lembretes.ts";
 
 export const lembretesRoutes = new Hono();
@@ -22,7 +22,7 @@ lembretesRoutes.post("/api/lembretes/gerar", async (c) => {
   const orderId = Number(body?.order_id ?? 0);
   if (!Number.isInteger(orderId) || orderId <= 0) return c.json({ error: "Informe a ordem de serviço." }, 400);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Borracharia";
+  const shopName = await nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const order = await carregarOrderFila(tenant, orderId);
   if (!order) return c.json({ error: "Ordem de serviço não encontrada." }, 404);
   const total = await gerarFilaParaOrder(tenant, shopName, order, settings.lembrete_janelas);

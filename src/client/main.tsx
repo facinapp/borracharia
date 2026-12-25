@@ -13,7 +13,7 @@ void voltarDoThelinkpays();
  *   /agendar         agenda pública em 3 passos
  *   /p/<slug>        landing da empresa (tenant pelo link)
  *   /p/<slug>/agendar agenda da empresa
- *   /painel*         painel do dono (Access + PIN)
+ *   /painel*         painel do dono (conta ou PIN)
  */
 const path = window.location.pathname.replace(/\/$/, "") || "/";
 

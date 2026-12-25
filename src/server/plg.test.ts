@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 import type { Database } from "./db.ts";
 import { contarAtendimentoAberto } from "./lib/plg.ts";
 import { PLG_MIGRATION_SQL } from "./lib/plg.ts";
@@ -20,12 +21,15 @@ function nextWorkday(): string {
   return isoOf(d);
 }
 
+/** O plano pago vem do thelinkpays ou do suporte, nunca do dono. */
+const SUPORTE = { "x-facin-suporte": "suporte-teste" };
+
 function setup() {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste" };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
@@ -161,7 +165,7 @@ test("PLG: teto abre carência, o fim bloqueia o painel e não o caixa, a entreg
   const usoDepois = (await req("/api/owner/plano")).body.atendimentos as number;
   assert.equal(usoDepois, usoAntesDaPublica + 1);
 
-  const pago = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) });
+  const pago = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, SUPORTE);
   assert.equal(pago.res.status, 200);
   assert.equal(pago.body.pagoAtivo, true);
   assert.equal(pago.body.origem, "manual");
@@ -183,7 +187,7 @@ test("PLG: tenant A não vê nem altera o uso do tenant B, e a marca some no pag
   assert.equal(lojaOutra.body.marca_facin, true);
   assert.equal((await req("/api/owner/plano")).body.atendimentos, 1);
 
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) });
+  await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, SUPORTE);
   const loja = await req("/api/public/loja");
   assert.equal(loja.body.marca_facin, false);
   const confirmacao = await req("/api/public/agendamentos", { method: "POST", body: payload("DEF2E45", "10:00") });
@@ -210,11 +214,7 @@ test("PLG: exec multilinha do D1 não derruba health, rota pública nem rota do 
     },
   };
   const app = createApp();
-  const env = {
-    DB: restrito as never,
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "aud-de-teste-nao-usar-em-producao",
-  };
+  const env = { DB: restrito as never };
   const pedir = (path: string) => app.request(path, { headers: { "content-type": "application/json" } }, env);
 
   const health = await pedir("/api/health");
@@ -251,7 +251,7 @@ test("PLG: grátis tem 1 acesso, pago inclui 2, extra é registro manual", async
   });
   assert.equal(segundo.res.status, 403);
 
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) });
+  await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, SUPORTE);
   const noPago = await req("/api/owner/usuarios", {
     method: "POST",
     body: JSON.stringify({ email: "paulo@pneus.test", senha: "senha-secreta", nome: "Paulo" }),
@@ -263,7 +263,7 @@ test("PLG: grátis tem 1 acesso, pago inclui 2, extra é registro manual", async
   });
   assert.equal(terceiro.res.status, 403);
 
-  const extra = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "usuario_extra" }) });
+  const extra = await req("/api/suporte/plano", { method: "POST", body: JSON.stringify({ acao: "usuario_extra" }) }, SUPORTE);
   assert.equal(extra.body.usuariosExtras, 1);
   assert.equal(extra.body.limiteUsuarios, 3);
   const agoraCabe = await req("/api/owner/usuarios", {

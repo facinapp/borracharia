@@ -1,5 +1,6 @@
 /**
- * Plano do tenant, recursos pagos e registro manual. Sem cobrança.
+ * Plano do tenant e recursos pagos. O plano pago vem do thelinkpays ou do
+ * registro manual do suporte (FACIN_SUPORTE_TOKEN), nunca do dono.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
@@ -41,8 +42,32 @@ planoRoutes.get("/api/owner/plano", async (c) => {
   return c.json({ ...situacao, usuarios: { usados: Math.max(contas, 1), contas, limite: situacao.limiteUsuarios, extras: situacao.usuariosExtras } });
 });
 
-planoRoutes.post("/api/owner/plano", async (c) => {
-  const tenant = tenantId(c);
+/** Comparação em tempo constante para o segredo do suporte. */
+function segredoConfere(esperado: string, recebido: string): boolean {
+  const a = new TextEncoder().encode(esperado);
+  const b = new TextEncoder().encode(recebido);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * Registro manual do plano pelo suporte do facin (nunca pelo dono: o
+ * POST /api/owner/plano responde 403, ver routes/thelinkpays.ts).
+ * Protegida pelo segredo FACIN_SUPORTE_TOKEN no header `x-facin-suporte`;
+ * sem o segredo no Worker, a rota fica desligada (503). A borracharia vem
+ * de `?tenant=` ou `x-facin-tenant` e tem de existir.
+ */
+planoRoutes.post("/api/suporte/plano", async (c) => {
+  const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+  const esperado = typeof segredo === "string" ? segredo : "";
+  if (!esperado) return c.json({ error: "O registro manual do plano não está ligado neste ambiente." }, 503);
+  if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
+    return c.json({ error: "Acesso do suporte inválido." }, 401);
+  }
+  const tenant = tenantId(c as never);
+  const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+  if (!existe) return c.json({ error: "Borracharia não encontrada." }, 404);
   const body = await c.req.json().catch(() => null) as { acao?: string } | null;
   const acao = body?.acao;
   if (acao !== "pago" && acao !== "gratis" && acao !== "avulso" && acao !== "usuario_extra") {
@@ -79,7 +104,7 @@ planoRoutes.post("/api/owner/usuarios", async (c) => {
   const contas = await contarContas(tenant);
   if (!podeAbrirAcesso(contas, situacao.limiteUsuarios)) {
     const texto = situacao.pagoAtivo
-      ? "Os acessos inclusos já estão em uso. Registre um acesso extra em Ajustes. A proposta é R$ 9,90 por mês, sem cobrança automática."
+      ? "Os acessos inclusos já estão em uso. Para um acesso extra, fale com o suporte."
       : "O plano grátis tem 1 acesso ao painel. O plano pago inclui 2: você e um borracheiro. Ainda não há cobrança.";
     return c.json({ error: texto }, 403);
   }

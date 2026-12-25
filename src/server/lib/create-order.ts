@@ -38,9 +38,11 @@ function isPastDate(dateISO: string): boolean {
 }
 
 async function busyForMechanic(mechanicId: number, date: string, tenant: string): Promise<Busy[]> {
-  const rows = await query<{ start_time: string; end_time: string; client_name: string | null }>(
-    `SELECT o.start_time, o.end_time, c.name as client_name
-     FROM orders o LEFT JOIN clients c ON c.id = o.client_id
+  // Sem o nome do outro cliente: o 409 da agenda pública volta para quem
+  // está marcando, e ele não pode ver quem já ocupa o horário.
+  const rows = await query<{ start_time: string; end_time: string }>(
+    `SELECT o.start_time, o.end_time
+     FROM orders o
      WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'`,
     [tenant, mechanicId, date],
   );
@@ -48,7 +50,7 @@ async function busyForMechanic(mechanicId: number, date: string, tenant: string)
     kind: "order",
     start_time: r.start_time,
     end_time: r.end_time,
-    label: r.client_name || "outro agendamento",
+    label: "outro agendamento",
   }));
 }
 
